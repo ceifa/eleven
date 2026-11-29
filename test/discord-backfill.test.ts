@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { APIMessage } from "discord-api-types/v10";
+import { MessageType, type APIMessage } from "discord-api-types/v10";
 
 const stateDir = mkdtempSync(join(tmpdir(), "eleven-backfill-"));
 process.env.ELEVEN_STATE_DIR = stateDir;
@@ -16,7 +16,7 @@ const { BACKFILL_MAX_PER_CHANNEL, missedMessages, snowflakeAt, Watermark } = awa
 test.after(() => rmSync(stateDir, { recursive: true, force: true }));
 
 const message = (id: string, extra: Partial<APIMessage> = {}) =>
-  ({ id, channel_id: "C", content: "oi", mentions: [], mention_roles: [], attachments: [], author: { id: "U", username: "ceifa", global_name: null, discriminator: "0", avatar: null }, ...extra }) as unknown as APIMessage;
+  ({ id, type: MessageType.Default, channel_id: "C", content: "oi", mentions: [], mention_roles: [], attachments: [], author: { id: "U", username: "ceifa", global_name: null, discriminator: "0", avatar: null }, ...extra }) as unknown as APIMessage;
 
 test("a snowflake minted at a moment sorts after the mark for that moment", () => {
   // Discord's documented example: 175928847299117063 was created at 1462015105796.
@@ -55,10 +55,11 @@ test("a message sent while the daemon was down is answered after a fresh session
   mkdirSync(join(stateDir, "discord"), { recursive: true });
   writeFileSync(join(stateDir, "discord", "home.json"), JSON.stringify({ at: Date.now() - 10 * 60_000 }));
   const missedId = (BigInt(snowflakeAt(Date.now() - 5 * 60_000)) + 1n).toString();
+  const systemId = (BigInt(missedId) - 1n).toString();
 
   const acked: string[] = [];
   const rest = {
-    get: async (path: string) => (path.startsWith("/channels/C/messages?after=") ? [message(missedId)] : {}),
+    get: async (path: string) => (path.startsWith("/channels/C/messages?after=") ? [message(missedId), message(systemId, { type: MessageType.ThreadCreated })] : {}),
     request: async (method: string, path: string) => {
       if (method === "PUT" && path.includes("/reactions/")) acked.push(path);
       if (path === "/users/@me/channels") return { id: "DM", type: 1, last_message_id: null };

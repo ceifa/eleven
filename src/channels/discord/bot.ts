@@ -6,6 +6,7 @@ import {
   InteractionResponseType,
   InteractionType,
   MessageFlags,
+  MessageType,
   type APIChannel,
   type APIGuild,
   type APIInteraction,
@@ -362,6 +363,7 @@ export function startDiscordBot(name: string, token: string, deps: BotDeps, io?:
     // Bots (this one included) and webhooks never start turns: two agents
     // answering each other in a channel is a loop nobody stops.
     if (!config || !self || message.author.bot || message.webhook_id) return;
+    if (message.type !== MessageType.Default && message.type !== MessageType.Reply) return;
     if (conversations.seen(message.channel_id, message.id)) return;
     const author = message.author;
     const guildId = message.guild_id;

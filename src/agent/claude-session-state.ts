@@ -10,8 +10,20 @@ interface ActiveAttempt {
   parent?: ActiveAttempt;
 }
 
+/** Claude Code's running totals for one of its sessions, as its last result
+ *  reported them. A resumed session starts its own totals from these, so they
+ *  are what the next turn's numbers have to be measured against. */
+export interface ClaudeBilled {
+  cost: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 interface SessionState {
   cwd: string;
+  billed?: Record<string, ClaudeBilled>;
   committed?: string;
   active?: ActiveAttempt;
   /** Includes active/committed ids. */
@@ -42,6 +54,17 @@ class ClaudeSessionStateStore {
     this.persist();
   }
 
+  billed(piSessionId: string, claudeSessionId: string): ClaudeBilled | undefined {
+    return this.data.sessions[piSessionId]?.billed?.[claudeSessionId];
+  }
+
+  recordBilled(piSessionId: string, claudeSessionId: string, billed: ClaudeBilled): void {
+    const state = this.data.sessions[piSessionId];
+    if (!state) return;
+    (state.billed ??= {})[claudeSessionId] = billed;
+    this.persist();
+  }
+
   markTool(piSessionId: string): void {
     const active = this.data.sessions[piSessionId]?.active;
     if (!active || active.toolActivity) return;
@@ -57,6 +80,8 @@ class ClaudeSessionStateStore {
     state.committed = attemptId;
     state.active = undefined;
     state.sessions = [attemptId];
+    const billed = state.billed?.[attemptId];
+    state.billed = billed ? { [attemptId]: billed } : undefined;
     state.garbage = [...new Set([...(state.garbage ?? []), ...stale])];
     this.persist();
     return [...state.garbage];
@@ -71,6 +96,7 @@ class ClaudeSessionStateStore {
     if (active.toolActivity) return { toolActivity: true, removable: [] };
     state.active = active.parent;
     state.sessions = state.sessions.filter((id) => id !== attemptId);
+    if (state.billed) delete state.billed[attemptId];
     state.garbage = [...new Set([...(state.garbage ?? []), attemptId])];
     this.persist();
     return { toolActivity: false, removable: [...state.garbage] };
@@ -84,6 +110,7 @@ class ClaudeSessionStateStore {
     state.sessions = [];
     state.active = undefined;
     state.committed = undefined;
+    state.billed = undefined;
     this.persist();
     return state;
   }

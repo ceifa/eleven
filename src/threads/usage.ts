@@ -54,6 +54,18 @@ export const COLD_PROMPT_FLOOR = 4_096;
  */
 const NESTED_PROVIDERS = new Set(["claude-code"]);
 
+/** Custom session entry with what a nested runtime's turn processed off its
+ *  main thread: subagents and side calls. Its answer row can't carry those
+ *  tokens, because Pi reads that row as the size of the context. Its cost is
+ *  already on the answer: the runtime reports one total for the whole turn. */
+export const SUBAGENT_USAGE_ENTRY_TYPE = "eleven:subagent-usage";
+
+export interface SubagentUsageEntryData {
+  provider: string;
+  model: string;
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+
 /** What one provider response reported. */
 export interface UsageSample {
   /** When the response landed (epoch ms). */
@@ -66,6 +78,10 @@ export interface UsageSample {
   /** This row sums a nested runtime's whole tool loop (see NESTED_PROVIDERS),
    *  so its prompt size is a total, not the size of one request. */
   nested: boolean;
+  /** Tokens a turn's subagents processed (SUBAGENT_USAGE_ENTRY_TYPE): counted
+   *  in the totals, but neither a response of its own nor a step in the
+   *  conversation's cache. */
+  subagents?: boolean;
   /** Prompt tokens billed fresh (no cache hit). */
   input: number;
   output: number;
@@ -111,7 +127,7 @@ export function emptyBucket(): UsageBucket {
 }
 
 export function addSample(bucket: UsageBucket, sample: UsageSample): UsageBucket {
-  bucket.responses += 1;
+  if (!sample.subagents) bucket.responses += 1;
   bucket.input += sample.input;
   bucket.output += sample.output;
   bucket.reasoning += sample.reasoning;
@@ -151,6 +167,7 @@ export function cacheWasteOf(samples: UsageSample[]): CacheWaste {
   const waste: CacheWaste = { coldTokens: 0, coldResponses: 0, idleResponses: 0, modelSwitchResponses: 0 };
   let previous: UsageSample | undefined;
   for (const sample of samples) {
+    if (sample.subagents) continue;
     const cold = sample.input + sample.cacheWrite;
     if (previous && cold >= COLD_PROMPT_FLOOR) {
       const idle = sample.at - previous.at > CACHE_TTL_MS;
@@ -306,8 +323,10 @@ interface RawUsage {
 
 interface RawEntry {
   type?: unknown;
+  customType?: unknown;
   timestamp?: unknown;
   usage?: RawUsage;
+  data?: { provider?: unknown; model?: unknown; usage?: RawUsage };
   message?: { role?: unknown; provider?: unknown; model?: unknown; timestamp?: unknown; usage?: RawUsage };
 }
 
@@ -319,13 +338,14 @@ function sampleOf(line: string): UsageSample | undefined {
     return undefined; // a half-written tail line — the next read will have it whole
   }
   const compaction = entry.type === "compaction";
-  const message = entry.message;
-  // Assistant responses and compactions are the only entries a provider was
-  // paid for; a user message quoting the word "usage" is not one.
-  if (!compaction && (entry.type !== "message" || message?.role !== "assistant")) return undefined;
+  const subagents = entry.type === "custom" && entry.customType === SUBAGENT_USAGE_ENTRY_TYPE;
+  const message = subagents ? entry.data : entry.message;
+  // Assistant responses, compactions and subagent records are the only entries
+  // a provider was paid for; a user message quoting the word "usage" is not one.
+  if (!compaction && !subagents && (entry.type !== "message" || entry.message?.role !== "assistant")) return undefined;
   const usage = compaction ? entry.usage : message?.usage;
   if (!usage || typeof usage.input !== "number") return undefined;
-  const at = number(message?.timestamp) ?? Date.parse(String(entry.timestamp ?? ""));
+  const at = number(entry.message?.timestamp) ?? Date.parse(String(entry.timestamp ?? ""));
   if (!Number.isFinite(at)) return undefined;
   const provider = typeof message?.provider === "string" ? message.provider : "";
   const id = typeof message?.model === "string" ? message.model : "";
@@ -335,6 +355,7 @@ function sampleOf(line: string): UsageSample | undefined {
     model: compaction || !id ? "" : provider ? `${provider}/${id}` : id,
     compaction,
     nested: NESTED_PROVIDERS.has(provider),
+    ...(subagents ? { subagents } : {}),
     input: usage.input,
     output: number(usage.output) ?? 0,
     reasoning: number(usage.reasoning) ?? 0,

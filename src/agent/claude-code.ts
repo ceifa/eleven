@@ -141,6 +141,7 @@ function requestOptions(shape: ClaudeRequestShape, mcpServer: ReturnType<typeof 
     strictMcpConfig: true,
     settingSources: [],
     settings: shape.compactAt ? { ...CLAUDE_SETTINGS, autoCompactWindow: shape.compactAt } : CLAUDE_SETTINGS,
+    settingsDelivery: "initialize",
     skills: [],
     plugins: [],
     ...(shape.reasoning

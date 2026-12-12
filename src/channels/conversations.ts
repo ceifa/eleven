@@ -80,7 +80,7 @@ export interface Knock {
  * prepared messages in.
  */
 export class Conversations<T extends ChatTarget> {
-  /** Prepared messages waiting out the quiet window before becoming a turn. */
+  /** Prepared messages waiting on their siblings' preparation before becoming a turn. */
   readonly bursts: Bursts<T>;
   /** Whether a message was already handled (platforms redeliver). */
   readonly seen = createSeenMessages();

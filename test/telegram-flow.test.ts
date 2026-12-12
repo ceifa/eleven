@@ -20,8 +20,8 @@ const { startTelegramBot } = await import("../src/channels/telegram/bot.ts");
 
 const ME = { id: 999, is_bot: true as const, first_name: "Mortar", username: "mortar_bot", can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false, has_topics_enabled: false, allows_users_to_create_topics: false };
 
-async function until(check: () => boolean, what: string) {
-  const end = Date.now() + 6000;
+async function until(check: () => boolean, what: string, timeoutMs = 6000) {
+  const end = Date.now() + timeoutMs;
   while (!check()) {
     assert.ok(Date.now() < end, `${what} did not happen`);
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -47,17 +47,23 @@ function harness(t: TestContext, config: ChannelConfig) {
   const interrupted: string[] = [];
   const knocks: Record<string, unknown>[] = [];
   let answer: (incoming: IncomingMessage) => Promise<string> = async () => "pong";
+  let running = 0;
   const gateway = {
     handle: async (incoming: IncomingMessage) => {
       turns.push(incoming);
-      const text = await answer(incoming);
-      const result = { sessionFile: "session.jsonl", text, model: "claude-code/opus", status: "completed" as const };
-      await incoming.deliver?.(result, "thread-1");
-      return result;
+      running++;
+      try {
+        const text = await answer(incoming);
+        const result = { sessionFile: "session.jsonl", text, model: "claude-code/opus", status: "completed" as const };
+        await incoming.deliver?.(result, "thread-1");
+        return result;
+      } finally {
+        running--;
+      }
     },
     hasPendingReply: () => false,
     queueReply: (threadId: string, sessionKey: string, text: string, replyTo?: string) => queued.push({ threadId, sessionKey, text, replyTo }),
-    interrupt: async (sessionKey: string) => (interrupted.push(sessionKey), false),
+    interrupt: async (sessionKey: string) => (interrupted.push(sessionKey), running > 0),
   };
   const pairing = {
     find: () => undefined,
@@ -93,9 +99,7 @@ test("a DM becomes a turn in the person's conversation, and its answer is queued
   const { calls, turns, queued, message } = harness(t, config);
 
   await message({ message_id: 7, chat: { id: 42, type: "private", first_name: "Gabriel" }, from: gabriel, text: "hello" });
-  // The receipt is acked at once; the turn waits out the burst window.
   await until(() => calls.some((call) => call.method === "setMessageReaction"), "the ack reaction");
-  assert.equal(turns.length, 0);
   await until(() => queued.length === 1, "the turn");
 
   const [turn] = turns;
@@ -146,7 +150,9 @@ test("a forum topic is its own conversation, under the group's instructions and 
   assert.deepEqual(turn.modelScopes?.find((scope) => scope?.models)?.models, [{ model: "claude-code/haiku" }]);
 
   // A turn that fails says so in the topic it failed in, and queues nothing.
-  await until(() => sent().some((payload) => String(payload.rich_message.markdown).includes("provider down")), "the failure notice");
+  // A group's API calls are paced three seconds apart (GROUP_MIN_INTERVAL_MS):
+  // the ack, the typing indicator and the status card go out first.
+  await until(() => sent().some((payload) => String(payload.rich_message.markdown).includes("provider down")), "the failure notice", 15_000);
   const notice = sent().find((payload) => String(payload.rich_message.markdown).includes("provider down"))!;
   assert.equal(notice.chat_id, -100);
   assert.equal(notice.message_thread_id, 7);
@@ -164,8 +170,8 @@ test("a group only hears its allowed users, and only when it is addressed", asyn
   // A reply to one of the bot's own messages is talking to it too.
   await message({ message_id: 4, chat, from: gabriel, text: "and this?", reply_to_message: { message_id: 90, date: 0, chat, from: ME, text: "earlier answer" } });
   await message({ message_id: 5, chat, from: gabriel, text: "not this", reply_to_message: { message_id: 91, date: 0, chat, from: { id: 77, is_bot: false, first_name: "Stranger" }, text: "x" } });
-  await until(() => queued.length === 1, "the addressed messages' turn");
-  assert.deepEqual(turns.map((turn) => turn.text), ['[Gabriel @c3if4]\n@mortar_bot ping\n\n[Gabriel @c3if4]\n[Replying to you: "earlier answer"]\nand this?']);
+  await until(() => queued.length === 2, "the addressed messages' turns");
+  assert.deepEqual(turns.map((turn) => turn.text), ["[Gabriel @c3if4]\n@mortar_bot ping", '[Gabriel @c3if4]\n[Replying to you: "earlier answer"]\nand this?']);
   // A stranger inside a registered group is ignored, not offered a pairing.
   assert.equal(knocks.length, 0);
 });
@@ -201,18 +207,19 @@ test("a stranger's DM becomes one pairing request and a notice, never a turn", a
   assert.equal(turns.length, 0);
 });
 
-test("/stop is answered by the bot itself and drops what was buffered", async (t) => {
-  const { turns, interrupted, message, sent } = harness(t, { type: "telegram", name: "main", token: "t", users: { "42": {} } });
+test("/stop is answered by the bot itself and stops the turn a message started", async (t) => {
+  const { turns, interrupted, message, sent, setAnswer } = harness(t, { type: "telegram", name: "main", token: "t", users: { "42": {} } });
+  let finish!: (text: string) => void;
+  setAnswer(() => new Promise((resolve) => (finish = resolve)));
   const chat = { id: 42, type: "private" };
   await message({ message_id: 1, chat, from: gabriel, text: "do something long" });
+  await until(() => turns.length === 1, "the turn");
   await message({ message_id: 2, chat, from: gabriel, text: "/stop" });
   await until(() => sent().length === 1, "the command's answer");
   assert.deepEqual(interrupted, ["telegram:main:42"]);
-  assert.match(String(sent()[0].rich_message.markdown), /Stopped/); // the buffered message counted
+  assert.match(String(sent()[0].rich_message.markdown), /Stopped/);
   assert.equal(sent()[0].reply_parameters.message_id, 2);
-  // The buffered message never becomes a turn.
-  await new Promise((resolve) => setTimeout(resolve, 1800));
-  assert.equal(turns.length, 0);
+  finish("");
 });
 
 test("a wake-up runs in the conversation its session key names, pinned to the thread it was for", async (t) => {

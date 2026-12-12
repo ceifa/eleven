@@ -406,7 +406,7 @@ export function startDiscordBot(name: string, token: string, deps: BotDeps, io?:
         const media = await collectInboundMedia(message.attachments, deps.transcribeCommand());
         const body = formatInboundBody(text, media);
         if (!body.trim() && !media.images.length) return;
-        // Ack now — the burst window delays the turn, not the receipt.
+        // Ack now — a sibling still being prepared delays the turn, not the receipt.
         void rest.request("PUT", `/channels/${message.channel_id}/messages/${message.id}/reactions/${encodeURIComponent(ACK_REACTION)}/@me`).catch(() => {});
         conversations.bursts.enqueue(key, target, formatDiscordInboundPrompt(message, body, self!.id), media.images);
       });

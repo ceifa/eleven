@@ -182,7 +182,7 @@ export function startTelegramBot(name: string, token: string, deps: BotDeps, io?
     const prompt = formatTelegramInboundPrompt(ctx, body);
 
     const target = targetFromContext(ctx);
-    // Ack now — the burst window delays the turn, not the receipt.
+    // Ack now — a sibling still being prepared delays the turn, not the receipt.
     if (target.triggerMessageId !== undefined) {
       void bot.api.setMessageReaction(target.chatId, target.triggerMessageId, [{ type: "emoji", emoji: ACK_REACTION }]).catch(() => {});
     }

@@ -10,7 +10,6 @@ import { MessageType, type APIMessage } from "discord-api-types/v10";
 const stateDir = mkdtempSync(join(tmpdir(), "eleven-backfill-"));
 process.env.ELEVEN_STATE_DIR = stateDir;
 const { startDiscordBot } = await import("../src/channels/discord/bot.ts");
-const { discordSessionKey } = await import("../src/channels/discord/session-key.ts");
 const { BACKFILL_MAX_PER_CHANNEL, missedMessages, snowflakeAt, Watermark } = await import("../src/channels/discord/backfill.ts");
 
 test.after(() => rmSync(stateDir, { recursive: true, force: true }));
@@ -68,8 +67,16 @@ test("a message sent while the daemon was down is answered after a fresh session
   };
   const gateway = Object.assign(new EventEmitter(), { ready: true, lastAckAt: Date.now(), start() {}, stop() {} });
   const config = { type: "discord" as const, name: "home", token: "t", users: { U: {} }, groups: { G: { requireMention: false } } };
+  const handled: string[] = [];
   const bot = startDiscordBot("home", "t", {
-    gateway: { threads: { list: () => [] } },
+    gateway: {
+      threads: { list: () => [], current: () => undefined },
+      handle: async (incoming: { text: string }) => {
+        handled.push(incoming.text);
+        return { sessionFile: "session.jsonl", text: "", model: "claude-code/opus", status: "completed" };
+      },
+      hasPendingReply: () => false,
+    },
     pairing: {},
     botConfig: () => config,
     workspace: () => undefined,
@@ -81,9 +88,10 @@ test("a message sent while the daemon was down is answered after a fresh session
 
   gateway.emit("ready", { user: { id: "BOT", username: "mortar" }, application: { id: "APP" }, guilds: [{ id: "G", unavailable: true }] });
   gateway.emit("dispatch", { t: "GUILD_CREATE", d: { id: "G", name: "home", icon: null, roles: [], channels: [{ id: "C", type: 0, name: "general", last_message_id: missedId }], threads: [] } });
-  for (let i = 0; i < 50 && !acked.length; i++) await delay(10);
+  for (let i = 0; i < 50 && !handled.length; i++) await delay(10);
 
   assert.deepEqual(acked, [`/channels/C/messages/${missedId}/reactions/${encodeURIComponent("👀")}/@me`]);
-  bot.discardBurst(discordSessionKey("home", { guildId: "G", channelId: "C" }));
+  assert.equal(handled.length, 1, "the missed message became a turn");
+  assert.match(handled[0]!, /oi/);
   await bot.stop();
 });

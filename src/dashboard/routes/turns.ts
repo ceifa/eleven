@@ -117,8 +117,8 @@ export function turnRoutes(context: DashboardContext): Route[] {
       },
     },
     // The dashboard's stop button — Telegram's /stop for the thread you are
-    // looking at. Buffered input goes with it: a burst still waiting out its
-    // quiet window would otherwise start a turn a second after the stop.
+    // looking at. Buffered input goes with it: a burst still waiting on a
+    // sibling's preparation would otherwise start a turn right after the stop.
     {
       method: "POST",
       pattern: "/threads/:id/interrupt",

@@ -349,17 +349,33 @@ test("files ride as multipart, announced in the payload", async () => {
 
 test("a burst becomes one turn, and waits for a sibling still being prepared", async () => {
   const turns: { target: { triggerMessageId?: string }; text: string }[] = [];
-  const bursts = new Bursts<{ triggerMessageId?: string }>((target, text) => turns.push({ target, text }), 20, 200);
-  const release = bursts.prepare("k");
+  const bursts = new Bursts<{ triggerMessageId?: string }>((target, text) => turns.push({ target, text }));
+  const releaseVoice = bursts.prepare("k");
+  const releasePhoto = bursts.prepare("k");
   bursts.enqueue("k", { triggerMessageId: "1" }, "first", []);
+  releasePhoto();
   bursts.enqueue("k", {}, "second", []);
-  await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(turns.length, 0, "a voice note still transcribing holds the burst");
-  release();
+  releaseVoice();
   assert.deepEqual(turns, [{ target: { triggerMessageId: "1" }, text: "first\n\nsecond" }]);
+  const releaseLater = bursts.prepare("k");
   bursts.enqueue("k", {}, "later", []);
   assert.equal(bursts.discard("k"), true);
   assert.equal(bursts.discard("k"), false);
+  releaseLater();
+  assert.equal(turns.length, 1, "a discarded burst never runs");
+});
+
+test("a message alone becomes a turn the moment it is prepared, with no quiet window", () => {
+  const turns: string[] = [];
+  const bursts = new Bursts<{ triggerMessageId?: string }>((_target, text) => turns.push(text));
+  const release = bursts.prepare("k");
+  bursts.enqueue("k", { triggerMessageId: "1" }, "hello", []);
+  assert.deepEqual(turns, [], "its own preparation is still open");
+  release();
+  assert.deepEqual(turns, ["hello"]);
+  bursts.enqueue("other", {}, "unprepared", []);
+  assert.deepEqual(turns, ["hello", "unprepared"]);
 });
 
 test("one router: calls about a conversation reach the channel its key names, and pairing writes to the right registry", async () => {

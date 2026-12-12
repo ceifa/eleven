@@ -225,3 +225,27 @@ test("a window starts at a day boundary, so its first bar is a whole day", () =>
   // Across a month edge, and across whatever DST does to the length of a day.
   assert.equal(localDay(startOfLocalDay(new Date(2026, 2, 2, 3).getTime(), 5)), "2026-02-25");
 });
+
+test("a turn's subagent tokens count in the totals, but not as a response or a step of the cache", async () => {
+  const day = "2026-09-02";
+  const file = sessionFile(
+    response(`${day}T10:00:00.000Z`, "claude-code", "opus", { cacheRead: 50_000, output: 100 }),
+    { type: "custom", customType: "eleven:subagent-usage", timestamp: `${day}T10:20:00.000Z`,
+      data: { provider: "claude-code", model: "opus", usage: { input: 90_000, output: 2_000, cacheRead: 0, cacheWrite: 0 } } },
+    response(`${day}T10:20:01.000Z`, "claude-code", "opus", { input: 10, cacheRead: 60_000, output: 50, cost: 3 }),
+  );
+  const samples = await readSessionUsage(file);
+  assert.deepEqual(samples.map((s) => [s.model, s.input, Boolean(s.subagents)]), [
+    ["claude-code/opus", 0, false],
+    ["claude-code/opus", 90_000, true],
+    ["claude-code/opus", 10, false],
+  ]);
+  // 90k fresh tokens twenty minutes on would read as a cold cache if the
+  // subagents' record were a step of the conversation.
+  assert.equal(cacheWasteOf(samples).coldResponses, 0);
+  const report = await buildUsageReport([{ id: "t", sessionFile: file, workspace: "w" }], startOfLocalDay(Date.parse(`${day}T12:00:00.000Z`)));
+  assert.equal(report.total.responses, 2);
+  assert.equal(report.total.input, 90_010);
+  assert.equal(report.total.output, 2_150);
+  assert.equal(report.total.cost, 3, "the cost was already on the answer");
+});

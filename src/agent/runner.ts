@@ -41,6 +41,7 @@ import { logger } from "../log.ts";
 import { readToolPanels } from "./panels.ts";
 import { runInTurn } from "./host-api.ts";
 import { LoadedImages, loadImages, storeImages } from "../media-store.ts";
+import { SUBAGENT_USAGE_ENTRY_TYPE, type SubagentUsageEntryData } from "../threads/usage.ts";
 import { boundRuntimeResults, keepRuntimeInputsInContext, withToolResults } from "./context.ts";
 import { handOff, handoffCompaction, type Handoff } from "./handoff.ts";
 import { createProseBlocks, followProse } from "./prose.ts";
@@ -722,6 +723,9 @@ export class Runner {
             if (block.type === "toolCall") active?.events.onToolCall?.(block.name, block.arguments, block.id);
           }
         }
+      },
+      onSubagentUsage: (usage, model) => {
+        sessionManager.appendCustomEntry(SUBAGENT_USAGE_ENTRY_TYPE, { provider: model.provider, model: model.id, usage } satisfies SubagentUsageEntryData);
       },
     });
     keepRuntimeInputsInContext(session, () => this.active.get(threadId)?.history.splice(0) ?? []);

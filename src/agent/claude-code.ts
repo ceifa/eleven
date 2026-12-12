@@ -32,7 +32,7 @@ import { BUILTIN_TOOLS, POLICY_TO_NATIVE, type WorkspaceTool } from "../config.t
 import { logger } from "../log.ts";
 import { claudeChildEnv, probeClaudeCodeAuth } from "./claude-env.ts";
 import { claudeAttemptId, claudeInputHash, humanMessage, InputQueue, promptBlocks, trailingUserStart, userBlocks } from "./claude-input.ts";
-import { claudeSessionState } from "./claude-session-state.ts";
+import { claudeSessionState, type ClaudeBilled } from "./claude-session-state.ts";
 import { readToolPanels, type PanelUpdate } from "./panels.ts";
 import { nestedDirectory } from "./host-api.ts";
 
@@ -164,6 +164,9 @@ export interface ClaudeSessionRegistration {
   customTools: AgentTool[];
   /** Record native history without putting executable tool calls on Pi's stream. */
   onHistory?: (message: AssistantMessage | ToolResultMessage) => void;
+  /** Record what a turn's subagents and side calls processed, which the answer
+   *  row cannot carry: Pi reads that row as the size of the context. */
+  onSubagentUsage?: (usage: AssistantMessage["usage"], model: Model<Api>) => void;
 }
 
 /** What a running turn hears from its session's Claude Code child. */
@@ -337,6 +340,7 @@ export async function compactClaudeSession(sessionId: string): Promise<boolean> 
       if (message.type !== "result") continue;
       const error = sdkResultError(message);
       if (error) throw new Error(error);
+      deps.state.recordBilled(sessionId, id, billedBy(message));
       break;
     }
   } catch (error) {
@@ -416,7 +420,7 @@ export function nativeToolsForNestedContext(toolNames: string[], granted: readon
   return granted.filter((name) => wanted.has(name));
 }
 
-type ClaudeStateBackend = Pick<typeof claudeSessionState, "get" | "begin" | "markTool" | "commit" | "fail" | "ackDeleted">;
+type ClaudeStateBackend = Pick<typeof claudeSessionState, "get" | "begin" | "markTool" | "commit" | "fail" | "ackDeleted" | "billed" | "recordBilled">;
 
 interface ClaudeProviderDeps {
   query: typeof sdkQuery;
@@ -578,6 +582,20 @@ async function consumeClaudeQuery(
     const lineage = await resolveLineage(deps, { isolated, ownerSessionId, requestSessionId, modelId: model.id, messages, cwd });
     attemptId = lineage.attemptId;
     const { baseId, bootstrap, currentStart } = lineage;
+    // A resumed process reports running totals that start from its base
+    // session's. Without them on record (a thread older than this record) the
+    // turn's cost and subagent share are unknowable, so only its main thread
+    // counts, and the totals it ends on are the next turn's start.
+    let billed: ClaudeBilled | undefined = baseId ? deps.state.billed(ownerSessionId, baseId) : NOTHING_BILLED;
+    if (!billed) log.info(`no running totals on record for ${baseId}: this turn's cost is not counted`);
+    const recordUsage = (message: Extract<SDKMessage, { type: "result" }>) => {
+      const totals = billedBy(message);
+      const subagents = applyUsage(output, message, totals, billed);
+      billed = totals;
+      if (isolated) return;
+      deps.state.recordBilled(ownerSessionId, lineage.attemptId, totals);
+      if (subagents) registration.onSubagentUsage?.(subagents, model);
+    };
 
     const historyCalls = new Map<string, string>();
     const historyResults = new Set<string>();
@@ -778,7 +796,7 @@ async function consumeClaudeQuery(
           input.seal();
           break;
         }
-        applyUsage(output, message);
+        recordUsage(message);
         const settled = message.subtype === "success" ? message.result || lastTopLevelText : lastTopLevelText;
         if (hasModelProse(settled) && !flushed.has(settled.trim())) answers.push(settled.trim());
         lastTopLevelText = "";
@@ -825,7 +843,7 @@ async function consumeClaudeQuery(
       // fail. Nothing counted its usage or prose inside the loop.
       result = skippedResult;
       if (result?.type === "result") {
-        applyUsage(output, result);
+        recordUsage(result);
         // Past the skip budget the fallback is the skipped result itself, so the
         // placeholder gets one more chance to pose as the answer here. Drop it:
         // an empty turn is what the runner knows how to fail over.
@@ -1014,17 +1032,51 @@ function sdkResultError(message: Extract<SDKMessage, { type: "result" }>): strin
   return errors.join("\n") || `Claude Code failed: ${message.subtype}`;
 }
 
-/** Additive: a turn that answered steered input mid-loop settles several SDK
- * results, and the Pi message they collapse into owns the sum. */
-function applyUsage(output: AssistantMessage, message: Extract<SDKMessage, { type: "result" }>): void {
+const NOTHING_BILLED: ClaudeBilled = { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+/** The running totals a result reports: `modelUsage` and `total_cost_usd` add
+ * up every request of the process, side calls and subagents included, starting
+ * from the base session's totals when it resumed one. */
+function billedBy(message: Extract<SDKMessage, { type: "result" }>): ClaudeBilled {
+  const totals = { ...NOTHING_BILLED, cost: message.total_cost_usd ?? 0 };
+  for (const model of Object.values(message.modelUsage ?? {})) {
+    totals.input += model.inputTokens;
+    totals.output += model.outputTokens;
+    totals.cacheRead += model.cacheReadInputTokens;
+    totals.cacheWrite += model.cacheCreationInputTokens;
+  }
+  return totals;
+}
+
+/**
+ * Add one result to the answer and return what it processed off the main
+ * thread. A turn that answered steered input mid-loop settles several results,
+ * and the Pi message they collapse into owns the sum. `usage` is this result's main thread alone; cost and the subagent
+ * share are what the running totals moved since `before`, and stay uncounted
+ * when `before` is unknown.
+ */
+function applyUsage(output: AssistantMessage, message: Extract<SDKMessage, { type: "result" }>, totals: ClaudeBilled, before: ClaudeBilled | undefined): Usage | undefined {
   const usage = "usage" in message ? message.usage : undefined;
-  if (!usage) return;
-  output.usage.input += usage.input_tokens ?? 0;
-  output.usage.output += usage.output_tokens ?? 0;
-  output.usage.cacheRead += usage.cache_read_input_tokens ?? 0;
-  output.usage.cacheWrite += usage.cache_creation_input_tokens ?? 0;
+  if (!usage) return undefined;
+  const main = emptyUsage();
+  main.input = usage.input_tokens ?? 0;
+  main.output = usage.output_tokens ?? 0;
+  main.cacheRead = usage.cache_read_input_tokens ?? 0;
+  main.cacheWrite = usage.cache_creation_input_tokens ?? 0;
+  output.usage.input += main.input;
+  output.usage.output += main.output;
+  output.usage.cacheRead += main.cacheRead;
+  output.usage.cacheWrite += main.cacheWrite;
   output.usage.totalTokens = output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
-  if ("total_cost_usd" in message && typeof message.total_cost_usd === "number") output.usage.cost.total += message.total_cost_usd;
+  if (!before) return undefined;
+  output.usage.cost.total += Math.max(0, totals.cost - before.cost);
+  const off = emptyUsage();
+  off.input = Math.max(0, totals.input - before.input - main.input);
+  off.output = Math.max(0, totals.output - before.output - main.output);
+  off.cacheRead = Math.max(0, totals.cacheRead - before.cacheRead - main.cacheRead);
+  off.cacheWrite = Math.max(0, totals.cacheWrite - before.cacheWrite - main.cacheWrite);
+  off.totalTokens = off.input + off.output + off.cacheRead + off.cacheWrite;
+  return off.totalTokens ? off : undefined;
 }
 
 type Usage = AssistantMessage["usage"];
@@ -1048,6 +1100,13 @@ function withoutCharged(usage: Usage, charged: Usage): void {
   usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 
+function emptyUsage(): Usage {
+  return {
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
 function emptyAssistant(model: Model<Api>): AssistantMessage {
   return {
     role: "assistant",
@@ -1055,10 +1114,7 @@ function emptyAssistant(model: Model<Api>): AssistantMessage {
     api: model.api,
     provider: model.provider,
     model: model.id,
-    usage: {
-      input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    usage: emptyUsage(),
     stopReason: "stop",
     timestamp: Date.now(),
   };

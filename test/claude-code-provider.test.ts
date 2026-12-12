@@ -28,6 +28,8 @@ function fakeState() {
     commit: () => [],
     fail: (_sessionId: string, attemptId: string) => ({ toolActivity: false, removable: [attemptId] }),
     ackDeleted: () => {},
+    billed: () => undefined,
+    recordBilled: () => {},
   } as never;
 }
 
@@ -166,6 +168,8 @@ function trackingState() {
       return { toolActivity: false, removable: [attemptId] };
     },
     ackDeleted: () => {},
+    billed: () => undefined,
+    recordBilled: () => {},
   } as never;
 }
 
@@ -463,6 +467,8 @@ test("an interrupted attempt resumes without replaying its original user input",
     commit: () => [activeId],
     fail: () => ({ toolActivity: true, removable: [] }),
     ackDeleted: () => {},
+    billed: () => undefined,
+    recordBilled: () => {},
   } as never;
   registerClaudeSession(piSessionId, { cwd: "/tmp", workspaceTools: [], customTools: [] });
   try {
@@ -483,6 +489,58 @@ test("an interrupted attempt resumes without replaying its original user input",
   } finally {
     unregisterClaudeSession(piSessionId);
   }
+});
+
+test("a resumed session's cost is what its running totals moved since the session it resumed", async () => {
+  // Regression: a resumed Claude Code process starts its running totals from
+  // its base session's, so every turn of a long conversation reported the cost
+  // of the whole conversation so far, and the dashboard summed those.
+  const piSessionId = "45454545-4545-4545-8545-454545454545";
+  const original = user("perform the operation");
+  const baseId = "abababab-1111-4111-8111-111111111111";
+  const recorded: Array<[string, unknown]> = [];
+  const subagents: number[] = [];
+  const stateWith = (base: unknown) => ({
+    get: () => ({ cwd: "/tmp", active: { id: baseId, inputHash: claudeInputHash([original]), inputCount: 1, toolActivity: true }, sessions: [baseId] }),
+    begin: () => {},
+    markTool: () => {},
+    commit: () => [],
+    fail: () => ({ toolActivity: true, removable: [] }),
+    ackDeleted: () => {},
+    billed: (_session: string, id: string) => (id === baseId ? base : undefined),
+    recordBilled: (_session: string, id: string, totals: unknown) => recorded.push([id, totals]),
+  }) as never;
+  const result = {
+    type: "result", subtype: "success", is_error: false, result: "done", session_id: "session", duration_ms: 1, duration_api_ms: 1,
+    num_turns: 1, total_cost_usd: 12.5, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 },
+    modelUsage: { "claude-opus-5": { inputTokens: 1_010, outputTokens: 105, cacheReadInputTokens: 9_900, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 12.5, contextWindow: 1, maxOutputTokens: 1 } },
+    permission_denials: [], uuid: "result",
+  } as unknown as SDKMessage;
+  const run = async (base: unknown) => {
+    registerClaudeSession(piSessionId, { cwd: "/tmp", workspaceTools: [], customTools: [], onSubagentUsage: (usage) => subagents.push(usage.input) });
+    try {
+      const provider = createClaudeCodeProvider({ query: scriptedQuery([result], () => {}), deleteSession: (async () => {}) as never, state: stateWith(base) });
+      let done: AssistantMessage | undefined;
+      const context: Context = { systemPrompt: "eleven prompt", messages: [original, user("continue")], tools: [] };
+      for await (const event of provider.streamSimple(model, normalizeContext(context), { sessionId: piSessionId })) {
+        if (event.type === "done") done = event.message;
+      }
+      return done!;
+    } finally {
+      unregisterClaudeSession(piSessionId);
+    }
+  };
+
+  const known = await run({ cost: 12, input: 1_000, output: 100, cacheRead: 9_000, cacheWrite: 0 });
+  assert.equal(known.usage.cost.total, 0.5);
+  assert.deepEqual([known.usage.input, known.usage.cacheRead], [10, 900], "the answer keeps its main thread's tokens");
+  assert.deepEqual(subagents, [], "the totals moved by exactly the main thread");
+  assert.notEqual(recorded[0]![0], baseId, "the totals are recorded for the new session");
+  assert.deepEqual(recorded[0]![1], { cost: 12.5, input: 1_010, output: 105, cacheRead: 9_900, cacheWrite: 0 });
+
+  const unknown = await run(undefined);
+  assert.equal(unknown.usage.cost.total, 0, "without the base's totals the turn's cost is unknown, not the conversation's");
+  assert.equal(unknown.usage.input, 10);
 });
 
 test("standalone Pi compaction stays inside the owner context but receives no tools", async () => {
@@ -1239,6 +1297,57 @@ test("each native request keeps its own usage, so the turn's last row is the rea
     assert.equal(done!.usage.cost.total, 0.5);
   } finally {
     unregisterClaudeSession(sessionId);
+  }
+});
+
+test("what subagents process is recorded apart from the answer, and a running cost is counted once", { timeout: 1_000 }, async () => {
+  // Regression: a result's `usage` covers its main thread alone, while
+  // `modelUsage` and `total_cost_usd` run up over the whole process. The answer
+  // took the running cost of every result, so a steered turn paid its first
+  // result twice, and a subagent's tokens appeared nowhere.
+  const piSessionId = "cccccccc-3333-4333-8333-333333333333";
+  const seen: string[] = [];
+  const subagents: number[][] = [];
+  const settle = (uuid: string, answered: Array<SDKUserMessage | undefined>, queued: number, main: number, all: [number, number], cost: number) => ({
+    ...(resultMessage(uuid, uuid, answered, queued) as object),
+    total_cost_usd: cost,
+    usage: { input_tokens: main, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    modelUsage: { "claude-opus-5": { inputTokens: all[0], outputTokens: all[1], cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: cost, contextWindow: 1, maxOutputTokens: 1 } },
+  }) as unknown as SDKMessage;
+  registerClaudeSession(piSessionId, {
+    cwd: "/tmp", workspaceTools: ["read"], customTools: [],
+    onSubagentUsage: (usage) => subagents.push([usage.input, usage.output]),
+  });
+  try {
+    const provider = createClaudeCodeProvider({
+      query: ((input: { prompt: AsyncIterable<SDKUserMessage> }) => {
+        const stream = input.prompt[Symbol.asyncIterator]();
+        const iterator = (async function* () {
+          const seed = await stream.next();
+          seen.push(promptText(seed.value));
+          assert.equal(steerClaudeSession(piSessionId, "and this"), true);
+          const steered = await stream.next();
+          seen.push(promptText(steered.value));
+          // A subagent read 100 tokens and wrote 2 inside the first result;
+          // the second ran on the main thread alone.
+          yield settle("result-1", [seed.value], 1, 10, [110, 3], 0.3);
+          yield settle("result-2", [steered.value], 0, 20, [130, 4], 0.5);
+        })();
+        return Object.assign(iterator, { close() {}, interrupt: async () => {}, initializationResult: async () => ({ account: {} }) }) as unknown as Query;
+      }) as never,
+      deleteSession: (async () => {}) as never,
+      state: fakeState(),
+    });
+    let done: AssistantMessage | undefined;
+    for await (const event of provider.streamSimple(model, normalizeContext({ messages: [user("work")], tools: [] }), { sessionId: piSessionId })) {
+      if (event.type === "done") done = event.message;
+    }
+    assert.deepEqual(seen, ["work", "and this"]);
+    assert.equal(done!.usage.input, 30, "the answer keeps the main thread's own tokens");
+    assert.equal(done!.usage.cost.total, 0.5, "the last running total, not the sum of both");
+    assert.deepEqual(subagents, [[100, 2]], "only what ran off the main thread, once");
+  } finally {
+    unregisterClaudeSession(piSessionId);
   }
 });
 

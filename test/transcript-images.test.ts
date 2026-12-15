@@ -99,12 +99,12 @@ test("a transcript keeps its images in the media store and every request still s
 
 test("storing an image names it by its content and loading it reads it back", async () => {
   const loaded = new LoadedImages();
-  const message = { role: "user" as const, content: [{ type: "text" as const, text: "hi" }, { type: "image" as const, data: PHOTO, mimeType: "image/jpeg" }], timestamp: 1 };
+  const message = { role: "user" as const, content: [{ type: "text" as const, text: "hi" }, { type: "image" as const, data: PHOTO, mimeType: "image/png" }], timestamp: 1 };
   const stored = storeImages(message, loaded, "a/b")!;
   const again = storeImages({ ...message, timestamp: 2 }, loaded, "a/b")!;
   assert.deepEqual(stored.content[1], again.content[1]);
   const path = (stored.content[1] as { path: string }).path;
-  assert.match(path, /\/a_b-[0-9a-f]{64}\.jpg$/);
+  assert.match(path, /\/a_b-[0-9a-f]{64}\.png$/);
   assert.equal(readFileSync(path).toString("base64"), PHOTO);
   assert.equal(storeImages({ role: "user", content: "text only", timestamp: 3 }, loaded, "a/b"), undefined);
   // Not canonical base64: it could not come back byte for byte, so it stays.
@@ -119,4 +119,17 @@ test("storing an image names it by its content and loading it reads it back", as
     ...message, content: [message.content[0], { type: "text", text: `[image no longer stored: ${path}]` }],
   });
   assert.ok(!existsSync(path));
+});
+
+test("a stored image goes out typed by its bytes, and one that is no image a model takes becomes a note", async () => {
+  const loaded = new LoadedImages();
+  const labelled = (data: string, mimeType: string) =>
+    storeImages({ role: "user" as const, content: [{ type: "image" as const, data, mimeType }], timestamp: 1 }, loaded, "mime")!;
+  // A PNG a channel declared as WebP: replayed as declared, every request is a 400.
+  const png = labelled(PHOTO, "image/webp");
+  const heic = labelled(Buffer.from("....ftypheic").toString("base64"), "image/heic");
+  const [sent, note] = await loadImages([png, heic], new LoadedImages());
+  assert.deepEqual(sent.content, [{ type: "image", data: PHOTO, mimeType: "image/png" }]);
+  const path = (heic.content[0] as { path: string }).path;
+  assert.deepEqual(note.content, [{ type: "text", text: `[image not in a format the model accepts: ${path}]` }]);
 });

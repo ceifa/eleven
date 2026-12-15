@@ -1,5 +1,5 @@
 import type { APIAttachment } from "discord-api-types/v10";
-import { type InboundMedia, mediaNote, sanitizeNoteValue, saveInboundMedia, transcribeMedia, validMime } from "../../media-store.ts";
+import { imageMime, type InboundMedia, mediaNote, sanitizeNoteValue, saveInboundMedia, transcribeMedia, validMime } from "../../media-store.ts";
 import { logger } from "../../log.ts";
 
 const log = logger("discord/media");
@@ -32,9 +32,10 @@ export async function collectInboundMedia(attachments: APIAttachment[], transcri
     try {
       const buffer = await download(attachment.url);
       const path = await saveInboundMedia(buffer, attachment.filename);
-      result.notes.push(mediaNote(path, mime));
-      if (mime.startsWith("image/") && buffer.length <= MAX_INLINE_IMAGE_BYTES) {
-        result.images.push({ type: "image", data: buffer.toString("base64"), mimeType: mime });
+      const image = imageMime(buffer);
+      result.notes.push(mediaNote(path, image ?? mime));
+      if (image && buffer.length <= MAX_INLINE_IMAGE_BYTES) {
+        result.images.push({ type: "image", data: buffer.toString("base64"), mimeType: image });
       }
       if (!audio) continue;
       if (!transcribeCommand) {

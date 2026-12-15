@@ -217,10 +217,10 @@ export async function collectStoredMedia(attachments: StoredAttachment[], transc
       continue;
     }
     const mime = validMime(attachment.mime) ?? "application/octet-stream";
-    result.notes.push(mediaNote(path, mime));
-    if (mime.startsWith("image/") && size <= MAX_INLINE_IMAGE_BYTES) {
-      result.images.push({ type: "image", data: (await readFile(path)).toString("base64"), mimeType: mime });
-    }
+    const bytes = mime.startsWith("image/") && size <= MAX_INLINE_IMAGE_BYTES ? await readFile(path) : undefined;
+    const image = bytes && imageMime(bytes);
+    result.notes.push(mediaNote(path, image ?? mime));
+    if (bytes && image) result.images.push({ type: "image", data: bytes.toString("base64"), mimeType: image });
     if (!attachment.voice) continue;
     if (!transcribeCommand) {
       result.notes.push("[voice message not transcribed; transcription is not configured]");
@@ -241,6 +241,18 @@ export async function collectStoredMedia(attachments: StoredAttachment[], transc
 export function validMime(value: string | undefined): string | undefined {
   const mime = value?.split(";", 1)[0].trim().toLowerCase();
   return mime && /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : undefined;
+}
+
+/** The type of an image a model accepts (PNG, JPEG, GIF, WebP), read from its
+ *  bytes: the type a channel declares can be wrong, and a provider refuses an
+ *  image whose declared type does not match its content. */
+export function imageMime(bytes: Buffer): string | undefined {
+  const head = bytes.toString("latin1", 0, 12);
+  if (head.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) return "image/gif";
+  if (head.startsWith("RIFF") && head.slice(8) === "WEBP") return "image/webp";
+  return undefined;
 }
 
 /* ---------- images a transcript holds by reference ---------- */
@@ -325,8 +337,9 @@ export function storeImages<T extends AgentMessage>(message: T, loaded: LoadedIm
   return { ...message, content };
 }
 
-/** The messages with every stored image read back in. One the media store no
- *  longer has becomes a note, so the request still goes out. */
+/** The messages with every stored image read back in, typed by its bytes. One
+ *  the media store no longer has, or that is not an image a model accepts,
+ *  becomes a note, so the request still goes out. */
 export async function loadImages(messages: AgentMessage[], loaded: LoadedImages): Promise<AgentMessage[]> {
   if (!messages.some((message) => blocksOf(message)?.some(isStored))) return messages;
   return await Promise.all(messages.map(async (message) => {
@@ -346,7 +359,9 @@ export async function loadImages(messages: AgentMessage[], loaded: LoadedImages)
         const now = new Date();
         await utimes(block.path, now, now).catch(() => {});
       }
-      return { type: "image", data, mimeType: block.mimeType };
+      // 16 base64 characters are the 12 bytes imageMime reads.
+      const mimeType = imageMime(Buffer.from(data.slice(0, 16), "base64"));
+      return mimeType ? { type: "image", data, mimeType } : { type: "text", text: `[image not in a format the model accepts: ${block.path}]` };
     }));
     return { ...message, content } as AgentMessage;
   }));

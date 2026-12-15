@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { ChannelConfig } from "../../config.ts";
 import { logger } from "../../log.ts";
-import { type InboundMedia, formatInboundBody, mediaNote, sanitizeNoteValue, saveInboundMedia, transcribeMedia } from "../../media-store.ts";
+import { type InboundMedia, formatInboundBody, imageMime, mediaNote, sanitizeNoteValue, saveInboundMedia, transcribeMedia } from "../../media-store.ts";
 import { healUser, senderAccess, type BotDeps, type ChatBot } from "../bots.ts";
 import { Conversations, type TurnSurface } from "../conversations.ts";
 import type { ReplyOptions } from "../index.ts";
@@ -270,9 +270,10 @@ export function createGoogleChatBot(name: string, deps: BotDeps, client: GoogleC
       let path: string;
       try {
         const buffer = await api.download(resource);
-        if (mime.startsWith("image/")) media.images.push({ type: "image", data: buffer.toString("base64"), mimeType: mime });
+        const image = imageMime(buffer);
+        if (image) media.images.push({ type: "image", data: buffer.toString("base64"), mimeType: image });
         path = await saveInboundMedia(buffer, filename);
-        media.notes.push(mediaNote(path, mime));
+        media.notes.push(mediaNote(path, image ?? mime));
       } catch (error) {
         log.warn(`attachment ${filename} failed: ${error}`);
         media.notes.push(`[attachment "${sanitizeNoteValue(filename)}" could not be downloaded: ${sanitizeNoteValue(String(error))}]`);

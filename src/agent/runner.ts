@@ -24,6 +24,7 @@ import {
   steerClaudeSession,
   unregisterClaudeSession,
 } from "./claude-code.ts";
+import { boundBashCalls } from "./bash-timeout.ts";
 import { buildSystemPrompt } from "./system-prompt.ts";
 import { dateContextMessage } from "./turn-context.ts";
 import {
@@ -652,6 +653,7 @@ export class Runner {
         name: "eleven-runtime",
         factory: (pi: ExtensionAPI) => {
           pi.on("before_agent_start", () => ({ message: dateContextMessage(session.messages) }));
+          boundBashCalls(pi);
           // Images go to the media store as each message settles, and come back
           // only for the requests that still send them.
           pi.on("message_end", (event) => {

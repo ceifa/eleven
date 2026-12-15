@@ -51,11 +51,14 @@ type CopilotUsageResponse = {
   };
 };
 
-interface UsageWindow {
+export interface UsageWindow {
   label: string;
   usedPercent: number;
   resetAt?: number;
   unlimited?: boolean;
+  /** Set on a window that limits only one model family (Claude's weekly Opus,
+   * say): the lowercase name a model id carries when the window applies to it. */
+  model?: string;
 }
 
 export interface ProviderUsage {
@@ -163,17 +166,22 @@ async function fetchClaudeUsage(): Promise<ProviderUsage> {
   }
   const limits = data.rate_limits;
   const windows: UsageWindow[] = [];
-  const add = (label: string, value: { utilization: number | null; resets_at: string | null } | null | undefined) => {
+  const add = (label: string, value: { utilization: number | null; resets_at: string | null } | null | undefined, model?: string) => {
     if (!value || typeof value.utilization !== "number") return;
     const reset = value.resets_at ? Date.parse(value.resets_at) : Number.NaN;
-    windows.push({ label, usedPercent: value.utilization, ...(Number.isFinite(reset) ? { resetAt: reset } : {}) });
+    windows.push({
+      label,
+      usedPercent: value.utilization,
+      ...(Number.isFinite(reset) ? { resetAt: reset } : {}),
+      ...(model && { model: model.toLowerCase() }),
+    });
   };
   add("5-hour", limits?.five_hour);
   add("7-day", limits?.seven_day);
   add("OAuth apps", limits?.seven_day_oauth_apps);
-  add("Opus weekly", limits?.seven_day_opus);
-  add("Sonnet weekly", limits?.seven_day_sonnet);
-  for (const scoped of limits?.model_scoped ?? []) add(scoped.display_name, scoped);
+  add("Opus weekly", limits?.seven_day_opus, "opus");
+  add("Sonnet weekly", limits?.seven_day_sonnet, "sonnet");
+  for (const scoped of limits?.model_scoped ?? []) add(scoped.display_name, scoped, scoped.display_name);
   if (!windows.length && !data.subscription_type) {
     throw new Error(currentAccount() ? `not signed in — ${loginHint("claude-code")}` : "Claude Code did not report subscription limits");
   }

@@ -508,7 +508,7 @@ test("the overview lists workspaces by name — the pages that edit one read /co
 /** A CLI turn that dies on its lead model after running tools, then answers on the next. */
 function quotaSpentMidTurn(attempt: number) {
   if (attempt > 1) return Promise.resolve({ text: "done", model: "claude-code/opus", status: "completed", sessionFile: "" });
-  const failure = new TurnFailure("provider error on claude-code/opus: usage limit reached", "claude-code/opus", [{ model: "claude-code/opus", account: "wiv" }]);
+  const failure = new TurnFailure("provider error on claude-code/opus: usage limit reached", { model: "claude-code/opus" }, [{ model: "claude-code/opus", account: "wiv" }]);
   failure.hiddenToolCalls = [{ id: "1", name: "Bash", args: { command: "git status" } }];
   return Promise.reject(failure);
 }

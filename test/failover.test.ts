@@ -16,7 +16,7 @@ test("a turn that stops mid-plan reports the candidates it never tried", () => {
 
   assert.ok(error instanceof TurnFailure);
   assert.equal(error.message, "provider error on claude-code/opus: usage limit reached");
-  assert.equal(error.failedModel, "claude-code/opus");
+  assert.deepEqual(error.failed, PLAN[0]);
   assert.deepEqual(error.remaining, TAIL);
 });
 

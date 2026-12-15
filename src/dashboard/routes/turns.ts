@@ -65,7 +65,7 @@ export function turnRoutes(context: DashboardContext): Route[] {
         // on, pick the turn up on the untried tail, as a Telegram turn does; the
         // tail is strictly shorter each time, so this ends.
         if (config.resolved.autoFailover === true && error instanceof TurnFailure && error.remaining.length) {
-          log.warn(`${source} turn failed on ${error.failedModel}, continuing on ${entryKey(error.remaining[0]!)}: ${error.message}`);
+          log.warn(`${source} turn failed on ${entryKey(error.failed)}, continuing on ${entryKey(error.remaining[0]!)}: ${error.message}`);
           models = error.remaining;
           text = continuePrompt(error.hiddenToolCalls);
           continue;

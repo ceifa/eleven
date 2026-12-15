@@ -123,3 +123,11 @@ export function summarizeToolArgs(args: unknown, cap = 120): string {
   const value = a.path ?? a.file_path ?? command ?? a.pattern ?? Object.values(a)[0];
   return typeof value === "string" ? value.slice(0, cap) : "";
 }
+
+/** A reset time as the chat reads it: the hour today, the day too past it. */
+export function formatReset(at: number, now = Date.now()): string {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (date.toDateString() === new Date(now).toDateString()) return time;
+  return `${date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} ${time}`;
+}

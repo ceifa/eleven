@@ -1,10 +1,10 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ModelEntry } from "../config.ts";
-import { TurnFailure, type TurnRewind } from "../agent/turn.ts";
+import { accountFailure, TurnFailure, type AccountSwitch, type TurnRewind } from "../agent/turn.ts";
 import type { Gateway, IncomingMessage } from "../gateway.ts";
 import type { logger } from "../log.ts";
 import { summarizeToolArgs } from "../util.ts";
-import { accountNotice, FailoverOffers, modelName, type ChatButton } from "./failover.ts";
+import { accountNotices, accountProblem, FailoverOffers, modelName, type ChatButton } from "./failover.ts";
 import type { TurnStatus } from "./turn-status.ts";
 
 /** Injected to resume a conversation whose turn a restart cut off (see gateway
@@ -143,6 +143,8 @@ export async function runChatTurn<R>(turn: ChatTurn<R>): Promise<{ models: Model
   // in seconds and says nothing about a turn that takes minutes.
   status.start();
 
+  const announce = (change: AccountSwitch) => accountNotices.announce(change, (text) => turn.send(text, {}));
+
   let autoRetry: { models: ModelEntry[]; text: string } | undefined;
   try {
     await turn.gateway.handle({
@@ -179,11 +181,14 @@ export async function runChatTurn<R>(turn: ChatTurn<R>): Promise<{ models: Model
           delivery.catchUp(blocks.splice(0));
         },
         // Failover abandons the attempt's prose — drop our copy of it too.
-        onFailover: (failover) => {
+        onFailover: () => {
           blocks.length = 0;
           current = "";
-          const notice = accountNotice(failover);
-          if (notice) turn.send(notice, {}).catch((error) => log.warn(`failover notice failed: ${error}`));
+        },
+        // A dead or spent login moved the turn onto another subscription. That
+        // is the person's to know, so this one notifies — once a day per login.
+        onAccountSwitch: (change) => {
+          announce(change).catch((error) => log.warn(`account notice failed: ${error}`));
         },
         onPanels: (update) => status.panels(update),
         onToolCall: (name, args) => status.tool(name, summarizeToolArgs(args)),
@@ -213,12 +218,26 @@ export async function runChatTurn<R>(turn: ChatTurn<R>): Promise<{ models: Model
       : undefined;
     autoRetry = next?.retry;
     const continuing = autoRetry ? ` — continuing on ${modelName(autoRetry.models[0]!)}` : "";
+    // A login that failed for its own sake is said in its own words: the
+    // provider's error stays in the log, and the retry moving the conversation
+    // onto another subscription is announced like any other such move.
+    const failed = error instanceof TurnFailure ? error.failed : undefined;
+    const reason = failed && accountFailure(error instanceof Error ? error.message : "");
+    const announced = failed && reason && autoRetry
+      ? await announce({ from: failed, to: autoRetry.models[0]!, reason })
+        .catch((sendError) => (log.warn(`account notice failed: ${sendError}`), false))
+      : false;
+    const shown = failed && reason
+      ? `${accountProblem(failed, reason)}${autoRetry ? ` Continuing on ${modelName(autoRetry.models[0]!)}.` : ""}`
+      : `${error instanceof Error ? error.message : error}${continuing}`;
     // The failure is now a footnote to a turn that is still going: it still
     // belongs in the chat, but it doesn't deserve a notification of its own.
-    await turn.send(`⚠️ ${error instanceof Error ? error.message : error}${continuing}`, {
-      buttons: next?.buttons,
-      silent: !!autoRetry,
-    }).catch(() => {});
+    if (!announced) {
+      await turn.send(`⚠️ ${shown}`, {
+        buttons: next?.buttons,
+        silent: !!autoRetry,
+      }).catch(() => {});
+    }
   } finally {
     status.cancel();
   }

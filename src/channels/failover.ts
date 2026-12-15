@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { ModelEntry } from "../config.ts";
-import { accountFailure, loginKey, type Failover, type TurnFailure } from "../agent/turn.ts";
+import { loginKey, type AccountFailure, type AccountSwitch, type TurnFailure } from "../agent/turn.ts";
 import { reloginHint } from "../accounts.ts";
 import type { RecordedToolCall } from "../threads/reader.ts";
-import { summarizeToolArgs } from "../util.ts";
+import { formatReset, summarizeToolArgs } from "../util.ts";
 
 /** A button as every channel draws one: a label, and the data a press sends back. */
 export interface ChatButton {
@@ -89,25 +89,61 @@ export function modelName(entry: ModelEntry): string {
   return entry.account ? `${name} (${entry.account})` : name;
 }
 
-/** The day each login last had its failure announced. */
-const announced = new Map<string, string>();
+/** A login in the chat's words: its provider, and its account when it has one. */
+function loginName(entry: ModelEntry): string {
+  const provider = entry.model.split("/", 1)[0]!;
+  return entry.account ? `${provider} (${entry.account})` : provider;
+}
 
 /**
- * What the chat hears when a turn leaves a login whose sign-in or quota failed:
- * the turn now runs on someone else's subscription, and a dead login stays
- * dead until a person signs it back in. Once a day per login — every turn
- * after that falls over the same way.
+ * What a login's failure amounts to, said without the provider's own error:
+ * that carries request ids, token fragments and whatever else an auth
+ * endpoint echoes back. The log keeps it.
  */
-export function accountNotice({ from, to, error }: Failover, today = new Date().toDateString()): string | undefined {
-  const reason = accountFailure(error);
-  const key = loginKey(from);
-  if (!reason || announced.get(key) === today) return undefined;
-  announced.set(key, today);
-  const provider = from.model.split("/", 1)[0]!;
-  const login = from.account ? `${provider} (${from.account})` : provider;
-  const problem = reason === "auth" ? `failed — ${reloginHint(provider, from.account)}` : "is out of quota";
-  return `⚠️ The ${login} login ${problem}. Continuing on ${modelName(to)}.\n${error.slice(0, 300)}`;
+export function accountProblem(entry: ModelEntry, reason: AccountFailure, until?: number): string {
+  const provider = entry.model.split("/", 1)[0]!;
+  const relogin = reloginHint(provider, entry.account);
+  if (reason === "auth") return `The ${loginName(entry)} login stopped working — to sign it back in, ${relogin}.`;
+  const back = until ? ` until ${formatReset(until)}` : "";
+  return `The ${loginName(entry)} login is out of quota${back}. Signing in again won't bring the quota back; ` +
+    `only to put another subscription on it, ${relogin}.`;
 }
+
+/**
+ * What the chat hears when a turn leaves a login whose sign-in or quota
+ * failed: the turn now runs on someone else's subscription, and a dead login
+ * stays dead until a person signs it back in.
+ */
+export function accountNotice({ from, to, reason, until }: AccountSwitch): string {
+  return `⚠️ ${accountProblem(from, reason, until)} Running on ${modelName(to)} meanwhile.`;
+}
+
+/**
+ * Announces each login's failure once a day — every turn after the first
+ * moves off it the same way, and repeating that is noise. The day is reserved
+ * while the notice is in flight, so two turns failing together send one, and
+ * given back if the send fails, so the next one tries again.
+ */
+export class AccountNotices {
+  private announced = new Map<string, string>();
+
+  /** Send the notice unless the login was announced today; true when it went out. */
+  async announce(change: AccountSwitch, send: (text: string) => Promise<unknown>, today = new Date().toDateString()): Promise<boolean> {
+    const key = loginKey(change.from);
+    if (this.announced.get(key) === today) return false;
+    this.announced.set(key, today);
+    try {
+      await send(accountNotice(change));
+      return true;
+    } catch (error) {
+      if (this.announced.get(key) === today) this.announced.delete(key);
+      throw error;
+    }
+  }
+}
+
+/** One per daemon: a login is the same login in every chat. */
+export const accountNotices = new AccountNotices();
 
 /**
  * Pending failover offers, one per failure message.

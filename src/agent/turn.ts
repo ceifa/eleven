@@ -63,6 +63,11 @@ export interface TurnEvents {
   onEarlyAnswer?: (text: string) => void;
   /** The attempt failed and is retrying on a fallback model — its prose is abandoned. */
   onFailover?: (failover: Failover) => void;
+  /** The turn runs on a different login than its plan opens with, because that
+   * login's sign-in failed or its quota is spent — someone else's subscription
+   * may be paying for it. Fires for a failover and for a login benched before
+   * the turn started alike; unlike `onFailover`, nothing is abandoned. */
+  onAccountSwitch?: (change: AccountSwitch) => void;
   /** A retryable provider error (529, stream drop) and the runtime is running the
    * same turn again. Minutes of silence otherwise indistinguishable from thinking. */
   onRetry?: (notice: RetryNotice) => void;
@@ -84,14 +89,34 @@ export interface Failover {
   error: string;
 }
 
-// Wording the providers use today: pi's own auth errors, Claude Code's and
-// Codex's limit messages, Kiro's monthly request cap.
-const QUOTA_ERRORS = /usage limit|hit your [\w -]*limit|reached the limit|MONTHLY_REQUEST_COUNT/i;
-const AUTH_ERRORS = /OAuth refresh failed|OAuth session expired|Failed to authenticate|No API key for provider|API key auth failed/i;
+/** A turn moving off a login, and why. */
+export interface AccountSwitch {
+  from: ModelEntry;
+  to: ModelEntry;
+  reason: AccountFailure;
+  /** When a benched login is due back, when known. */
+  until?: number;
+}
+
+export type AccountFailure = "auth" | "quota";
+
+// Wording the providers use today: Claude Code's and Codex's limit messages,
+// Kiro's monthly request cap, and an HTTP 402 wherever a provider error puts
+// its status — first, or right after the provider's own prefix.
+const QUOTA_ERRORS = new RegExp([
+  /usage limit|hit your [\w -]*limit|reached the limit|MONTHLY_REQUEST_COUNT/.source,
+  /payment required|(?:^|: )402\b|\b(?:HTTP|status|status code)[ :=]*402\b/.source,
+].join("|"), "i");
+// pi's own (auth-guidance, agent-session, model-runtime, pi-ai's resolve and
+// providers) and Claude Code's.
+const AUTH_ERRORS = new RegExp([
+  /OAuth refresh failed|OAuth session expired|Failed to authenticate|API key auth failed/.source,
+  /No API key for provider|No API key found for|Authentication failed for|Provider is not configured/.source,
+].join("|"), "i");
 
 /** Why an attempt failed when the fault is the login, not the request: a
  * sign-in that no longer works, or a subscription quota that ran out. */
-export function accountFailure(error: string): "auth" | "quota" | undefined {
+export function accountFailure(error: string): AccountFailure | undefined {
   if (QUOTA_ERRORS.test(error)) return "quota";
   if (AUTH_ERRORS.test(error)) return "auth";
   return undefined;
@@ -123,7 +148,8 @@ export interface TurnResult {
  * channel, which can offer the person a manual failover instead of a dead end.
  */
 export class TurnFailure extends Error {
-  readonly failedModel: string;
+  /** The plan entry the turn stopped on. */
+  readonly failed: ModelEntry;
   /** Plan entries after the one that stopped the turn, in order. */
   readonly remaining: ModelEntry[];
   /** The branch a restart of this turn would rewind, filled in once the failure
@@ -133,10 +159,10 @@ export class TurnFailure extends Error {
    * tool history. A continuation must be told about side effects it cannot see. */
   hiddenToolCalls: RecordedToolCall[] = [];
 
-  constructor(message: string, failedModel: string, remaining: ModelEntry[]) {
+  constructor(message: string, failed: ModelEntry, remaining: ModelEntry[]) {
     super(message);
     this.name = "TurnFailure";
-    this.failedModel = failedModel;
+    this.failed = failed;
     this.remaining = remaining;
   }
 }
@@ -161,7 +187,7 @@ export interface TurnRewind {
 export function turnFailure(error: unknown, plan: ModelEntry[], stoppedAt: number): Error {
   const failure = error instanceof Error ? error : new Error(error ? String(error) : "all models failed");
   const remaining = plan.slice(stoppedAt + 1);
-  const failed = plan[stoppedAt]?.model;
+  const failed = plan[stoppedAt];
   if (!remaining.length || !failed) return failure;
   return new TurnFailure(failure.message, failed, remaining);
 }

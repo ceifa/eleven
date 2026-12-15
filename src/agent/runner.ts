@@ -36,7 +36,7 @@ import {
 import { DEFAULT_REASONING, entryKey, PI_BUILTIN_TOOLS, type ModelEntry, type WorkspaceTool } from "../config.ts";
 import { runOnAccount } from "../accounts.ts";
 import { activeToolNames, elevenOwnedTools } from "./tool-policy.ts";
-import { contentText, keyedLane, lruTouch } from "../util.ts";
+import { contentText, formatReset, keyedLane, lruTouch } from "../util.ts";
 import { logger } from "../log.ts";
 import { readToolPanels } from "./panels.ts";
 import { runInTurn } from "./host-api.ts";
@@ -47,7 +47,7 @@ import { handOff, handoffCompaction, type Handoff } from "./handoff.ts";
 import { QuotaCooldowns } from "./cooldown.ts";
 import { createProseBlocks, followProse } from "./prose.ts";
 import { workspaceResources } from "./skills.ts";
-import { TurnFailure, turnFailure, type SessionTarget, type TurnEvents, type TurnRequest, type TurnResult } from "./turn.ts";
+import { accountFailure, loginKey, TurnFailure, turnFailure, type SessionTarget, type TurnEvents, type TurnRequest, type TurnResult } from "./turn.ts";
 
 const log = logger("runner");
 
@@ -375,9 +375,24 @@ export class Runner {
     const known = candidates.flatMap((c) => (c.model ? [{ entry: c.entry, model: c.model }] : []));
     if (missing.length) log.warn(`unknown models skipped: ${missing.join(", ")}`);
     if (!known.length) throw new Error(`no usable model among: ${request.models.map((entry) => entry.model).join(", ")}`);
-    const models = this.cooldowns.ready(known);
+    let models = this.cooldowns.ready(known);
+    if (!models.length) {
+      // Trying a login whose quota is known to be spent only burns a request
+      // and a failover — say when the first one comes back instead.
+      const back = Math.min(...known.map(({ entry }) => this.cooldowns.benched(entry)?.until ?? Infinity));
+      throw new Error(`every login in the plan is out of quota — the first is back at ${formatReset(back)}`);
+    }
     if (models.length < known.length) {
       log.info(`spent quota, skipped: ${known.filter((c) => !models.includes(c)).map((c) => entryKey(c.entry)).join(", ")}`);
+    }
+    // The turn opens on another login than its plan does: say which, and why.
+    // A model benched on the same login moves no subscription.
+    const announced = new Set<string>([loginKey(models[0]!.entry)]);
+    for (const { entry } of known.slice(0, known.indexOf(models[0]!))) {
+      const bench = this.cooldowns.benched(entry);
+      if (!bench || announced.has(loginKey(entry))) continue;
+      announced.add(loginKey(entry));
+      events.onAccountSwitch?.({ from: entry, to: models[0]!.entry, reason: "quota", ...(bench.known && { until: bench.until }) });
     }
 
     // Credentials resolve on the candidate's own account wherever pi touches
@@ -478,7 +493,17 @@ export class Runner {
       // Where the plan stopped — a break past a toolful attempt leaves the tail
       // untried, and that tail is what a manual failover would run.
       let stoppedAt = 0;
-      for (const [index, { entry, model }] of models.entries()) {
+      // A login that failed for its own sake (a dead sign-in, a spent quota)
+      // fails every model on it: the rest of the turn, and any retry offered
+      // after it, skips them.
+      const dropLogin = (index: number, failed: ModelEntry, error: string) => {
+        this.cooldowns.note(failed, error);
+        if (!accountFailure(error)) return;
+        const login = loginKey(failed);
+        models = [...models.slice(0, index + 1), ...models.slice(index + 1).filter(({ entry }) => loginKey(entry) !== login)];
+      };
+      for (let index = 0; index < models.length; index++) {
+        const { entry, model } = models[index]!;
         stoppedAt = index;
         attemptHadToolActivity = false;
         hiddenToolCalls = [];
@@ -492,7 +517,11 @@ export class Runner {
           // Prose from the abandoned attempt is off the surviving branch —
           // don't let it leak into this turn's result.
           collected.length = 0;
-          events.onFailover?.({ from: models[index - 1]!.entry, to: entry, error: lastError instanceof Error ? lastError.message : String(lastError) });
+          const from = models[index - 1]!.entry;
+          const error = lastError instanceof Error ? lastError.message : String(lastError);
+          events.onFailover?.({ from, to: entry, error });
+          const reason = accountFailure(error);
+          if (reason) events.onAccountSwitch?.({ from, to: entry, reason });
           await runOnAccount(entry.account, () => session.setModel(model));
           // Each candidate runs with its own reasoning level and tool allowlist.
           session.setThinkingLevel(entry.reasoning ?? DEFAULT_REASONING);
@@ -508,7 +537,7 @@ export class Runner {
         } catch (error) {
           lastError = error;
           log.error(`turn failed on ${modelRef(model)}: ${error}`);
-          this.cooldowns.note(entry, String(error));
+          dropLogin(index, entry, String(error));
           // Rewinding a transcript cannot rewind Bash, edits, Telegram sends,
           // or any other side effect. Never replay a toolful attempt.
           if (attemptHadToolActivity) break;
@@ -524,7 +553,7 @@ export class Runner {
         if (lastStopReason === "error") {
           lastError = new Error(`provider error on ${modelRef(model)}: ${lastErrorMessage ?? "unknown"}`);
           log.error(String(lastError));
-          this.cooldowns.note(entry, lastErrorMessage ?? "");
+          dropLogin(index, entry, lastErrorMessage ?? "");
           if (attemptHadToolActivity) break;
           continue;
         }

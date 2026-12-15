@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { Api } from "grammy";
 import { ConfigStore, isUnresolved } from "./config.ts";
-import { findModel, modelRuntime } from "./agent/pi.ts";
+import { credentials, findModel, modelRuntime } from "./agent/pi.ts";
 import { CLAUDE_CODE_PROVIDER } from "./agent/claude-code.ts";
 import { probeClaudeCodeAuth } from "./agent/claude-env.ts";
 import { CONFIG_FILE } from "./paths.ts";
@@ -39,7 +39,8 @@ export async function runDoctor(): Promise<boolean> {
     check(known, `model ${ref}`, known ? undefined : "not in the model registry");
   }
   for (const { provider, account } of config.configuredLogins()) {
-    const auth = await runOnAccount(account, () => checkLogin(provider));
+    // One broken login must not cut the report short: the rest still get checked.
+    const auth = await runOnAccount(account, () => checkLogin(provider)).catch((error: unknown) => failed(error));
     check(auth.ok, `login ${provider}${account ? ` (${account})` : ""}`, auth.ok ? auth.detail : `${auth.detail} — ${reloginHint(provider, account)}`);
   }
 
@@ -86,19 +87,44 @@ export async function runDoctor(): Promise<boolean> {
   return healthy;
 }
 
-/** Whether a login still yields credentials. A stored login only says one was
- * made: resolving it refreshes an expiring OAuth token, as a turn would, so a
- * revoked refresh token fails here instead of in a chat. */
-async function checkLogin(provider: string): Promise<{ ok: boolean; detail?: string }> {
+/** How long the doctor waits on a provider's token endpoint. */
+const REFRESH_TIMEOUT_MS = 15_000;
+
+/**
+ * Whether a login still yields credentials. A stored OAuth login with a fresh
+ * access token says nothing about its refresh token, which a turn only
+ * touches near expiry — hours after the doctor said ✓. So the doctor refreshes
+ * it now, the way pi does: under the credential store's lock, persisting the
+ * rotated tokens, since the old refresh token may already be spent.
+ */
+export async function checkLogin(provider: string): Promise<{ ok: boolean; detail?: string }> {
   if (provider === CLAUDE_CODE_PROVIDER) {
+    // Claude Code keeps its own login and refreshes it on its own; all eleven
+    // can see is whether it starts signed in.
     const probe = await probeClaudeCodeAuth();
-    return { ok: probe.ok, detail: probe.detail ?? (probe.ok ? undefined : "not authenticated") };
+    if (!probe.ok) return { ok: false, detail: probe.detail ?? "not authenticated" };
+    return { ok: true, detail: `${probe.detail ? `${probe.detail}, ` : ""}signed in — refresh is Claude Code's own, not tested` };
+  }
+  const oauth = modelRuntime.getProvider(provider)?.auth.oauth;
+  const stored = await credentials.read(provider);
+  if (stored?.type === "oauth" && oauth) {
+    try {
+      await credentials.modify(provider, async (current) =>
+        current?.type === "oauth" ? oauth.refresh(current, AbortSignal.timeout(REFRESH_TIMEOUT_MS)) : undefined);
+    } catch (error) {
+      return failed(new Error(`OAuth refresh failed for ${provider}`, { cause: error }));
+    }
   }
   try {
     const auth = await modelRuntime.getAuth(provider);
-    return auth ? { ok: true, detail: auth.source } : { ok: false, detail: "not signed in" };
+    if (!auth) return { ok: false, detail: "not signed in" };
+    return { ok: true, detail: stored?.type === "oauth" ? "OAuth, refreshed" : auth.source };
   } catch (error) {
-    const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
-    return { ok: false, detail: `${error instanceof Error ? error.message : error}${cause}` };
+    return failed(error);
   }
+}
+
+function failed(error: unknown): { ok: false; detail: string } {
+  const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
+  return { ok: false, detail: `${error instanceof Error ? error.message : error}${cause}` };
 }

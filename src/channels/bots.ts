@@ -132,7 +132,12 @@ export class BotPool<H extends { stop(): Promise<void> }> {
     const channel = this.config.channels(this.config.raw).find((c) => c.channel.name === channelName)?.channel;
     const entry = channel && pick(channel);
     if (!entry || !mutate(entry)) return;
-    this.config.save(this.config.raw);
+    // A refused save is not this message's failure: the entry heals on the next one.
+    try {
+      this.config.save(this.config.raw);
+    } catch (error) {
+      this.log.warn(`registry update for ${channelName} not saved: ${error instanceof Error ? error.message : error}`);
+    }
   }
 }
 

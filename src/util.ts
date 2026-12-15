@@ -28,12 +28,15 @@ export function readJsonFile<T>(file: string, fallback: T): T {
   }
 }
 
-/** Write a JSON state file atomically (tmp + rename), creating parent dirs. */
-export function writeJsonFile(file: string, data: unknown) {
+/** Write a JSON state file atomically (tmp + rename), creating parent dirs.
+ *  Returns the text written. */
+export function writeJsonFile(file: string, data: unknown): string {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  const text = JSON.stringify(data, null, 2) + "\n";
+  writeFileSync(tmp, text);
   renameSync(tmp, file);
+  return text;
 }
 
 const PERSIST_DELAY_MS = 500;

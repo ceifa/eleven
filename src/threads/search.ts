@@ -21,6 +21,11 @@ const CHUNK = 256 * 1024;
 /** A line longer than this is a tool result, not a message — and matches only
  *  ever come from messages. Testing it would mean holding it in memory whole. */
 const MAX_LINE = 1 << 20;
+/** Pi writes a message's role right after its ids and timestamp. Tool results
+ *  are about half of a transcript's lines and bytes, so they are dropped there
+ *  instead of being tested and parsed only to be thrown away. */
+const ENVELOPE = 200;
+const TOOL_RESULT = '"role":"toolResult"';
 /** How much of the surrounding text a snippet carries on each side. */
 const SNIPPET_RADIUS = 90;
 /** Repeat searches are the norm — a re-render, a filter toggle, a message
@@ -141,7 +146,7 @@ async function scan(sessionFile: string, matcher: RegExp, limit: number): Promis
 
 /** Test one raw JSONL line and record its match. Returns false once full. */
 function collect(line: string, matcher: RegExp, matches: TranscriptMatch[], limit: number): boolean {
-  if (line && matcher.test(line)) {
+  if (line && !line.slice(0, ENVELOPE).includes(TOOL_RESULT) && matcher.test(line)) {
     const match = matchOf(line, matcher);
     if (match) matches.push(match);
   }

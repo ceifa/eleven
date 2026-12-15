@@ -125,3 +125,18 @@ test("a session too large to be a message is skipped without stalling the scan",
 test("a session file that is gone reads as no matches, not as a failure", async () => {
   assert.deepEqual(await match(join(tmpdir(), "eleven-missing-session.jsonl"), "anything"), []);
 });
+
+test("a tool result is dropped before it is parsed", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "eleven-search-parse-"));
+  try {
+    const file = sessionFile(dir, [
+      message("toolResult", "deployment: rollback pending", { toolCallId: "c1" }),
+      message("user", "how did the deployment go?"),
+    ]);
+    const parse = t.mock.method(JSON, "parse");
+    assert.equal((await match(file, "deployment")).length, 1);
+    assert.equal(parse.mock.callCount(), 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

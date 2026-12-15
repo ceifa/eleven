@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { logger } from "../log.ts";
+import { imageMime } from "../media-store.ts";
 
 const log = logger("avatars");
 
@@ -12,16 +13,6 @@ export const MAX_AVATAR_BYTES = 128 * 1024;
 export interface Avatar {
   bytes: Buffer;
   type: string;
-}
-
-/** The picture's type from its first bytes — Telegram's file paths say .jpg or
- *  .webp, but what matters is what the browser will be told to render. Anything
- *  else (an animated sticker's gzipped Lottie, say) is no picture at all. */
-export function imageType(bytes: Buffer): string | undefined {
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) return "image/jpeg";
-  if (bytes.subarray(0, 4).toString("latin1") === "\x89PNG") return "image/png";
-  if (bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
-  return undefined;
 }
 
 export const capped = (bytes: Buffer) => (bytes.length > MAX_AVATAR_BYTES ? undefined : bytes);
@@ -64,7 +55,7 @@ export class AvatarCache {
         // Deferred a tick, so a fetch that throws on the spot still finds itself
         // in `inflight` to be cleared from.
         const fetched = await Promise.resolve().then(fetch);
-        const bytes = fetched && imageType(fetched) ? fetched : Buffer.alloc(0);
+        const bytes = fetched && imageMime(fetched) ? fetched : Buffer.alloc(0);
         await mkdir(this.dir, { recursive: true });
         // Written aside and moved in: a reader never sees half a picture.
         await writeFile(`${file}.tmp`, bytes);
@@ -83,6 +74,9 @@ export class AvatarCache {
 }
 
 function asAvatar(bytes: Buffer | undefined): Avatar | undefined {
-  const type = bytes?.length ? imageType(bytes) : undefined;
+  // Telegram's file paths say .jpg or .webp, but what matters is what the
+  // browser will be told to render; an animated sticker's gzipped Lottie is no
+  // picture at all.
+  const type = bytes?.length ? imageMime(bytes) : undefined;
   return type ? { bytes: bytes!, type } : undefined;
 }

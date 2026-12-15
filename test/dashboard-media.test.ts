@@ -135,6 +135,22 @@ test("an uploaded file reaches the turn as a path the agent can open, and as an 
   });
 });
 
+test("an upload goes to the model typed by its bytes, whatever type it was declared with", async () => {
+  await withDashboard(async (base, thread, turns) => {
+    const asWebp = await upload(base, "shot.webp", "image/webp", PNG);
+    const asBinary = await upload(base, "shot.bin", "application/octet-stream", PNG);
+    const response = await send(`${base}/api/threads/${thread.id}/message`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "", attachments: [{ id: asWebp.id, mime: "image/webp" }, { id: asBinary.id, mime: "application/octet-stream" }] }),
+    });
+    assert.equal(response.status, 202);
+    const turn = turns.at(-1)!;
+    assert.deepEqual(turn.images?.map((image) => image.mimeType), ["image/png", "image/png"]);
+    assert.deepEqual([...turn.text.matchAll(/\(([^)]+)\)\]/g)].map((m) => m[1]), ["image/png", "image/png"]);
+  });
+});
+
 test("a recording is transcribed on arrival, like a Telegram voice note", async () => {
   await withDashboard(async (base, thread, turns) => {
     const stored = await upload(base, "voice-note.webm", "audio/webm", Buffer.from("not really opus"));

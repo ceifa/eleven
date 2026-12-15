@@ -126,10 +126,10 @@ test("a stored image goes out typed by its bytes, and one that is no image a mod
   const labelled = (data: string, mimeType: string) =>
     storeImages({ role: "user" as const, content: [{ type: "image" as const, data, mimeType }], timestamp: 1 }, loaded, "mime")!;
   // A PNG a channel declared as WebP: replayed as declared, every request is a 400.
-  const png = labelled(PHOTO, "image/webp");
+  const mislabelled = labelled(PHOTO, "image/webp");
   const heic = labelled(Buffer.from("....ftypheic").toString("base64"), "image/heic");
-  const [sent, note] = await loadImages([png, heic], new LoadedImages());
-  assert.deepEqual(sent.content, [{ type: "image", data: PHOTO, mimeType: "image/png" }]);
+  const [replayed, note] = await loadImages([mislabelled, heic], new LoadedImages());
+  assert.deepEqual(replayed.content, [{ type: "image", data: PHOTO, mimeType: "image/png" }]);
   const path = (heic.content[0] as { path: string }).path;
   assert.deepEqual(note.content, [{ type: "text", text: `[image not in a format the model accepts: ${path}]` }]);
 });

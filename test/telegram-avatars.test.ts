@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { AvatarCache, imageType } from "../src/channels/avatars.ts";
+import { AvatarCache } from "../src/channels/avatars.ts";
+import { imageMime } from "../src/media-store.ts";
 import { topicEmoji } from "../src/channels/telegram/avatars.ts";
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
@@ -15,9 +16,9 @@ function withCache(run: (dir: string) => Promise<void>) {
 }
 
 test("a picture is typed by its bytes, and a Lottie sticker is no picture", () => {
-  assert.equal(imageType(JPEG), "image/jpeg");
-  assert.equal(imageType(WEBP), "image/webp");
-  assert.equal(imageType(Buffer.from([0x1f, 0x8b, 0x08])), undefined);
+  assert.equal(imageMime(JPEG), "image/jpeg");
+  assert.equal(imageMime(WEBP), "image/webp");
+  assert.equal(imageMime(Buffer.from([0x1f, 0x8b, 0x08])), undefined);
 });
 
 test("a conversation's picture is fetched once, and so is the fact that it has none", async () => {

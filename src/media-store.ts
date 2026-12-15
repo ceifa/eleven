@@ -217,10 +217,11 @@ export async function collectStoredMedia(attachments: StoredAttachment[], transc
       continue;
     }
     const mime = validMime(attachment.mime) ?? "application/octet-stream";
-    const bytes = mime.startsWith("image/") && size <= MAX_INLINE_IMAGE_BYTES ? await readFile(path) : undefined;
-    const image = bytes && imageMime(bytes);
+    // Whatever the upload declared, as on every channel: the bytes decide.
+    const bytes = size <= MAX_INLINE_IMAGE_BYTES ? await readFile(path) : undefined;
+    const image = bytes ? imageMime(bytes) : undefined;
     result.notes.push(mediaNote(path, image ?? mime));
-    if (bytes && image) result.images.push({ type: "image", data: bytes.toString("base64"), mimeType: image });
+    if (image) result.images.push({ type: "image", data: bytes!.toString("base64"), mimeType: image });
     if (!attachment.voice) continue;
     if (!transcribeCommand) {
       result.notes.push("[voice message not transcribed; transcription is not configured]");
@@ -243,11 +244,14 @@ export function validMime(value: string | undefined): string | undefined {
   return mime && /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : undefined;
 }
 
+/** How much of the start of a file imageMime reads. */
+export const SNIFF_BYTES = 12;
+
 /** The type of an image a model accepts (PNG, JPEG, GIF, WebP), read from its
  *  bytes: the type a channel declares can be wrong, and a provider refuses an
  *  image whose declared type does not match its content. */
 export function imageMime(bytes: Buffer): string | undefined {
-  const head = bytes.toString("latin1", 0, 12);
+  const head = bytes.toString("latin1", 0, SNIFF_BYTES);
   if (head.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
   if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
   if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) return "image/gif";
@@ -359,8 +363,7 @@ export async function loadImages(messages: AgentMessage[], loaded: LoadedImages)
         const now = new Date();
         await utimes(block.path, now, now).catch(() => {});
       }
-      // 16 base64 characters are the 12 bytes imageMime reads.
-      const mimeType = imageMime(Buffer.from(data.slice(0, 16), "base64"));
+      const mimeType = imageMime(Buffer.from(data.slice(0, Math.ceil(SNIFF_BYTES / 3) * 4), "base64"));
       return mimeType ? { type: "image", data, mimeType } : { type: "text", text: `[image not in a format the model accepts: ${block.path}]` };
     }));
     return { ...message, content } as AgentMessage;

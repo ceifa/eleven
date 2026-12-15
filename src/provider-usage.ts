@@ -1,5 +1,5 @@
 import { credentials, modelRuntime } from "./agent/pi.ts";
-import { currentAccount, runOnAccount, signedInAccounts } from "./accounts.ts";
+import { currentAccount, reloginHint, runOnAccount, signedInAccounts } from "./accounts.ts";
 import { fetchClaudeCodeRateLimits } from "./agent/claude-env.ts";
 import { logger } from "./log.ts";
 
@@ -134,8 +134,7 @@ export function usageLogins(configured: { provider: string; account?: string }[]
 
 /** How to sign the login the running operation is on (back) in. */
 function loginHint(provider: string): string {
-  const account = currentAccount();
-  return account ? `run \`eleven login ${provider} ${account}\`` : "run `pi` and `/login`";
+  return reloginHint(provider, currentAccount());
 }
 
 /**

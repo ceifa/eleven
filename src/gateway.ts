@@ -180,8 +180,8 @@ export class Gateway extends EventEmitter<GatewayEvents> {
       // A failover rewinds the transcript to the start of the turn, so whatever
       // the failed attempt streamed is off the surviving branch — drop it from
       // the live view too, instead of leaving orphan prose glued to the retry.
-      onFailover: () => {
-        incoming.events?.onFailover?.();
+      onFailover: (failover) => {
+        incoming.events?.onFailover?.(failover);
         this.live.rewind(thread.id);
         this.emit("turn-rewound", { threadId: thread.id });
       },

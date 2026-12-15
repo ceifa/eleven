@@ -4,7 +4,7 @@ import { TurnFailure, type TurnRewind } from "../agent/turn.ts";
 import type { Gateway, IncomingMessage } from "../gateway.ts";
 import type { logger } from "../log.ts";
 import { summarizeToolArgs } from "../util.ts";
-import { FailoverOffers, modelName, type ChatButton } from "./failover.ts";
+import { accountNotice, FailoverOffers, modelName, type ChatButton } from "./failover.ts";
 import type { TurnStatus } from "./turn-status.ts";
 
 /** Injected to resume a conversation whose turn a restart cut off (see gateway
@@ -179,9 +179,11 @@ export async function runChatTurn<R>(turn: ChatTurn<R>): Promise<{ models: Model
           delivery.catchUp(blocks.splice(0));
         },
         // Failover abandons the attempt's prose — drop our copy of it too.
-        onFailover: () => {
+        onFailover: (failover) => {
           blocks.length = 0;
           current = "";
+          const notice = accountNotice(failover);
+          if (notice) turn.send(notice, {}).catch((error) => log.warn(`failover notice failed: ${error}`));
         },
         onPanels: (update) => status.panels(update),
         onToolCall: (name, args) => status.tool(name, summarizeToolArgs(args)),

@@ -62,7 +62,7 @@ export interface TurnEvents {
    * ignores this still receives both through `deliver`. */
   onEarlyAnswer?: (text: string) => void;
   /** The attempt failed and is retrying on a fallback model — its prose is abandoned. */
-  onFailover?: () => void;
+  onFailover?: (failover: Failover) => void;
   /** A retryable provider error (529, stream drop) and the runtime is running the
    * same turn again. Minutes of silence otherwise indistinguishable from thinking. */
   onRetry?: (notice: RetryNotice) => void;
@@ -75,6 +75,31 @@ export interface TurnEvents {
   onToolCall?: (name: string, args: Record<string, unknown>, id: string) => void;
   /** A producer replaced the panels it shows (see panels.ts). */
   onPanels?: (update: PanelUpdate) => void;
+}
+
+/** An attempt the runner gave up on, and the candidate the turn moves to. */
+export interface Failover {
+  from: ModelEntry;
+  to: ModelEntry;
+  error: string;
+}
+
+// Wording the providers use today: pi's own auth errors, Claude Code's and
+// Codex's limit messages, Kiro's monthly request cap.
+const QUOTA_ERRORS = /usage limit|hit your [\w -]*limit|reached the limit|MONTHLY_REQUEST_COUNT/i;
+const AUTH_ERRORS = /OAuth refresh failed|OAuth session expired|Failed to authenticate|No API key for provider|API key auth failed/i;
+
+/** Why an attempt failed when the fault is the login, not the request: a
+ * sign-in that no longer works, or a subscription quota that ran out. */
+export function accountFailure(error: string): "auth" | "quota" | undefined {
+  if (QUOTA_ERRORS.test(error)) return "quota";
+  if (AUTH_ERRORS.test(error)) return "auth";
+  return undefined;
+}
+
+/** The login an entry runs on: its provider, on its account or the machine's own. */
+export function loginKey(entry: ModelEntry): string {
+  return `${entry.model.split("/", 1)[0]}@${entry.account ?? ""}`;
 }
 
 export interface RetryNotice {

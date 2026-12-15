@@ -5,6 +5,7 @@ import { findModel, modelRuntime } from "./agent/pi.ts";
 import { CLAUDE_CODE_PROVIDER } from "./agent/claude-code.ts";
 import { probeClaudeCodeAuth } from "./agent/claude-env.ts";
 import { CONFIG_FILE } from "./paths.ts";
+import { reloginHint, runOnAccount } from "./accounts.ts";
 import { ApplicationFlags } from "discord-api-types/v10";
 import { DiscordRest } from "./channels/discord/rest.ts";
 import { GoogleChatApi, readServiceAccountKey } from "./channels/googlechat/api.ts";
@@ -33,24 +34,13 @@ export async function runDoctor(): Promise<boolean> {
   const { workspaces, models } = config.resolved;
 
   if (!models.length) check(false, "model", "the models sequence is empty");
-  let claudeAuth: Awaited<ReturnType<typeof probeClaudeCodeAuth>> | undefined;
   for (const ref of config.configuredModelRefs()) {
-    const model = findModel(ref);
-    if (!model) {
-      check(false, `model ${ref}`, "not in the model registry");
-      continue;
-    }
-    if (model.provider === CLAUDE_CODE_PROVIDER) {
-      claudeAuth ??= await probeClaudeCodeAuth();
-      check(
-        claudeAuth.ok,
-        `model ${ref}`,
-        claudeAuth.ok ? claudeAuth.detail : `${claudeAuth.detail ?? "not authenticated"} — run \`claude auth login\``,
-      );
-      continue;
-    }
-    const authed = modelRuntime.hasConfiguredAuth(model.provider);
-    check(authed, `model ${ref}`, authed ? undefined : "no auth — run `pi /login` or set the provider API key");
+    const known = !!findModel(ref);
+    check(known, `model ${ref}`, known ? undefined : "not in the model registry");
+  }
+  for (const { provider, account } of config.configuredLogins()) {
+    const auth = await runOnAccount(account, () => checkLogin(provider));
+    check(auth.ok, `login ${provider}${account ? ` (${account})` : ""}`, auth.ok ? auth.detail : `${auth.detail} — ${reloginHint(provider, account)}`);
   }
 
   check(Object.keys(workspaces).length > 0, "workspaces", Object.keys(workspaces).length ? undefined : "none configured");
@@ -94,4 +84,21 @@ export async function runDoctor(): Promise<boolean> {
 
   console.log(healthy ? "\nall good" : "\nissues found");
   return healthy;
+}
+
+/** Whether a login still yields credentials. A stored login only says one was
+ * made: resolving it refreshes an expiring OAuth token, as a turn would, so a
+ * revoked refresh token fails here instead of in a chat. */
+async function checkLogin(provider: string): Promise<{ ok: boolean; detail?: string }> {
+  if (provider === CLAUDE_CODE_PROVIDER) {
+    const probe = await probeClaudeCodeAuth();
+    return { ok: probe.ok, detail: probe.detail ?? (probe.ok ? undefined : "not authenticated") };
+  }
+  try {
+    const auth = await modelRuntime.getAuth(provider);
+    return auth ? { ok: true, detail: auth.source } : { ok: false, detail: "not signed in" };
+  } catch (error) {
+    const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
+    return { ok: false, detail: `${error instanceof Error ? error.message : error}${cause}` };
+  }
 }

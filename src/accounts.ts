@@ -25,6 +25,12 @@ export function currentAccount(): string | undefined {
   return scope.getStore();
 }
 
+/** How to sign a provider's login back in, on an account or the machine's own. */
+export function reloginHint(provider: string, account: string | undefined): string {
+  if (account) return `run \`eleven login ${provider} ${account}\``;
+  return provider === "claude-code" ? "run `claude auth login`" : "run `pi` and `/login`";
+}
+
 export function accountDir(account: string, root = ACCOUNTS_DIR): string {
   return join(root, account);
 }

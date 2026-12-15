@@ -44,6 +44,7 @@ import { LoadedImages, loadImages, storeImages } from "../media-store.ts";
 import { SUBAGENT_USAGE_ENTRY_TYPE, type SubagentUsageEntryData } from "../threads/usage.ts";
 import { boundRuntimeResults, keepRuntimeInputsInContext, withToolResults } from "./context.ts";
 import { handOff, handoffCompaction, type Handoff } from "./handoff.ts";
+import { QuotaCooldowns } from "./cooldown.ts";
 import { createProseBlocks, followProse } from "./prose.ts";
 import { workspaceResources } from "./skills.ts";
 import { TurnFailure, turnFailure, type SessionTarget, type TurnEvents, type TurnRequest, type TurnResult } from "./turn.ts";
@@ -167,6 +168,7 @@ export class Runner {
    * until the last hold is released. */
   private heldRegistrations = new Map<string, string>();
   private hooks: RunnerHooks;
+  private cooldowns = new QuotaCooldowns();
 
   constructor(hooks: RunnerHooks = {}) {
     this.hooks = hooks;
@@ -370,9 +372,13 @@ export class Runner {
     request.sessionFile ??= this.warm.get(threadId)?.sessionManager.getSessionFile() ?? undefined;
     const candidates = request.models.map((entry) => ({ entry, model: findModel(entry.model) }));
     const missing = candidates.filter((c) => !c.model).map((c) => c.entry.model);
-    const models = candidates.flatMap((c) => (c.model ? [{ entry: c.entry, model: c.model }] : []));
+    const known = candidates.flatMap((c) => (c.model ? [{ entry: c.entry, model: c.model }] : []));
     if (missing.length) log.warn(`unknown models skipped: ${missing.join(", ")}`);
-    if (!models.length) throw new Error(`no usable model among: ${request.models.map((entry) => entry.model).join(", ")}`);
+    if (!known.length) throw new Error(`no usable model among: ${request.models.map((entry) => entry.model).join(", ")}`);
+    const models = this.cooldowns.ready(known);
+    if (models.length < known.length) {
+      log.info(`spent quota, skipped: ${known.filter((c) => !models.includes(c)).map((c) => entryKey(c.entry)).join(", ")}`);
+    }
 
     // Credentials resolve on the candidate's own account wherever pi touches
     // them: picking the model checks auth, prompting resolves it.
@@ -486,7 +492,7 @@ export class Runner {
           // Prose from the abandoned attempt is off the surviving branch —
           // don't let it leak into this turn's result.
           collected.length = 0;
-          events.onFailover?.();
+          events.onFailover?.({ from: models[index - 1]!.entry, to: entry, error: lastError instanceof Error ? lastError.message : String(lastError) });
           await runOnAccount(entry.account, () => session.setModel(model));
           // Each candidate runs with its own reasoning level and tool allowlist.
           session.setThinkingLevel(entry.reasoning ?? DEFAULT_REASONING);
@@ -502,6 +508,7 @@ export class Runner {
         } catch (error) {
           lastError = error;
           log.error(`turn failed on ${modelRef(model)}: ${error}`);
+          this.cooldowns.note(entry, String(error));
           // Rewinding a transcript cannot rewind Bash, edits, Telegram sends,
           // or any other side effect. Never replay a toolful attempt.
           if (attemptHadToolActivity) break;
@@ -517,6 +524,7 @@ export class Runner {
         if (lastStopReason === "error") {
           lastError = new Error(`provider error on ${modelRef(model)}: ${lastErrorMessage ?? "unknown"}`);
           log.error(String(lastError));
+          this.cooldowns.note(entry, lastErrorMessage ?? "");
           if (attemptHadToolActivity) break;
           continue;
         }

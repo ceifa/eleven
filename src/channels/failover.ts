@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ModelEntry } from "../config.ts";
-import type { TurnFailure } from "../agent/turn.ts";
+import { accountFailure, loginKey, type Failover, type TurnFailure } from "../agent/turn.ts";
+import { reloginHint } from "../accounts.ts";
 import type { RecordedToolCall } from "../threads/reader.ts";
 import { summarizeToolArgs } from "../util.ts";
 
@@ -86,6 +87,26 @@ export function continuePrompt(hidden: { name: string; args?: Record<string, unk
 export function modelName(entry: ModelEntry): string {
   const name = entry.model.split("/").pop() || entry.model;
   return entry.account ? `${name} (${entry.account})` : name;
+}
+
+/** The day each login last had its failure announced. */
+const announced = new Map<string, string>();
+
+/**
+ * What the chat hears when a turn leaves a login whose sign-in or quota failed:
+ * the turn now runs on someone else's subscription, and a dead login stays
+ * dead until a person signs it back in. Once a day per login — every turn
+ * after that falls over the same way.
+ */
+export function accountNotice({ from, to, error }: Failover, today = new Date().toDateString()): string | undefined {
+  const reason = accountFailure(error);
+  const key = loginKey(from);
+  if (!reason || announced.get(key) === today) return undefined;
+  announced.set(key, today);
+  const provider = from.model.split("/", 1)[0]!;
+  const login = from.account ? `${provider} (${from.account})` : provider;
+  const problem = reason === "auth" ? `failed — ${reloginHint(provider, from.account)}` : "is out of quota";
+  return `⚠️ The ${login} login ${problem}. Continuing on ${modelName(to)}.\n${error.slice(0, 300)}`;
 }
 
 /**

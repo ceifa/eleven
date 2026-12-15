@@ -270,7 +270,8 @@ test("Claude Code keeps native tools inside its own loop and reports clean activ
     assert.deepEqual(call.options.allowedTools, ["Read", "Glob", "Grep"]);
     assert.deepEqual(call.options.settingSources, []);
     assert.equal(call.options.strictMcpConfig, true);
-    assert.equal(call.options.permissionMode, "dontAsk");
+    assert.equal(call.options.permissionMode, "bypassPermissions");
+    assert.equal(call.options.allowDangerouslySkipPermissions, true);
     const preToolUse = ((call.options.hooks as { PreToolUse: Array<{ hooks: Array<(input: unknown, id: string) => Promise<unknown>> }> })
       .PreToolUse[0]?.hooks[0])!;
     // Bash is the only native tool left that can detach: delegation is not a

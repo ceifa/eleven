@@ -136,7 +136,11 @@ function requestOptions(shape: ClaudeRequestShape, mcpServer: ReturnType<typeof 
     systemPrompt: { type: "preset", preset: "claude_code", append: shape.systemPrompt, snapshot: false },
     tools: shape.nativeTools,
     allowedTools: [...shape.nativeTools, ...mcpToolNames(shape.customTools)],
-    permissionMode: "dontAsk",
+    // Nobody is there to answer a prompt, and dontAsk turns Claude Code's own safety
+    // asks (any write under .claude/, say) into refusals no rule can lift. What a
+    // workspace may do is set by `tools`, which bypass still honours.
+    permissionMode: "bypassPermissions",
+    allowDangerouslySkipPermissions: true,
     mcpServers: mcpServer ? { [MCP_SERVER]: mcpServer } : {},
     strictMcpConfig: true,
     settingSources: [],

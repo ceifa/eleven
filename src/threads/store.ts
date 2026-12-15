@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { FallbackRecord } from "../agent/sticky.ts";
 import { THREAD_STORE_FILE } from "../paths.ts";
 import { debouncedWriter, readJsonFile, writeJsonFile } from "../util.ts";
 
@@ -11,6 +12,8 @@ export interface ThreadEntry {
   sessionFile?: string;
   /** Per-conversation overrides that survive /new. */
   model?: string;
+  /** Where this generation's turns landed; a new one starts on the lead. */
+  fallback?: FallbackRecord;
   /** Keep the current context through idle expiry and retention until released. */
   persistent?: boolean;
   /** An archival request survives a restart until the platform confirms it. */

@@ -8,6 +8,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { startDashboard } from "../src/dashboard/server.ts";
 import { TurnFailure } from "../src/agent/turn.ts";
 import { continuePrompt } from "../src/channels/failover.ts";
+import type { FallbackRecord } from "../src/agent/sticky.ts";
 
 const PUBLIC_DIR = join(import.meta.dirname, "..", "src", "dashboard", "public");
 
@@ -68,8 +69,8 @@ interface Spy {
 
 /** Enough of a daemon for the HTTP layer: one workspace, one thread, no bots. */
 async function withDashboard(
-  run: (base: string, thread: { id: string; sessionFile: string }, spy: Spy) => Promise<void>,
-  options: { autoFailover?: boolean; handle?: (incoming: Spy["handled"][number], attempt: number) => Promise<unknown> } = {},
+  run: (base: string, thread: { id: string; sessionFile: string; fallback?: FallbackRecord }, spy: Spy) => Promise<void>,
+  options: { autoFailover?: boolean; plan?: { model: string }[]; handle?: (incoming: Spy["handled"][number], attempt: number) => Promise<unknown> } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "eleven-dashboard-http-"));
   const sessionFile = join(dir, "session.jsonl");
@@ -78,7 +79,7 @@ async function withDashboard(
   // directory, so an empty temp dir would let a broken one look correct.
   mkdirSync(join(dir, ".agents", "skills", "pancake"), { recursive: true });
   writeFileSync(join(dir, ".agents", "skills", "pancake", "SKILL.md"), "---\nname: pancake\ndescription: Flips a pancake.\n---\n\nbody\n");
-  const thread = {
+  const thread: { id: string; sessionKey: string; workspace: string; sessionFile: string; createdAt: number; lastActivityAt: number; title: string; fallback?: FallbackRecord } = {
     id: "11111111-2222-3333-4444-555555555555",
     sessionKey: "dashboard:agent:11111111",
     workspace: "agent",
@@ -116,7 +117,7 @@ async function withDashboard(
     raw: { workspaces: { agent: { path: dir } }, dashboard: { host: "127.0.0.1", port } },
     resolved: { workspaces: { agent: { path: dir, channels: [channel] } }, dashboard: { host: "127.0.0.1", port }, models: [], autoFailover: options.autoFailover },
     channels: () => [{ workspace: "agent", channel }],
-    turnModels: () => [],
+    turnModels: () => options.plan ?? [],
     configuredModelRefs: () => [],
     on: () => {},
   };
@@ -410,6 +411,17 @@ test("token usage is read off the transcript, per day, per model and per thread"
     // a context-window reading.
     assert.equal(detail.thread.usage.lastPromptTokens, undefined);
   });
+});
+
+test("the model leading a thread is its fallback while the conversation stays on it, and the plan's head after", async () => {
+  await withDashboard(async (base, thread) => {
+    const leading = async () => JSON.parse((await get(`${base}/api/threads/${thread.id}`)).body.toString()).thread.effectiveModel;
+    assert.equal(await leading(), "claude-code/opus");
+    thread.fallback = { answered: "claude-code/sonnet", failed: ["claude-code/opus"], at: Date.now() - 30 * 60 * 1000 };
+    assert.equal(await leading(), "claude-code/sonnet");
+    thread.fallback.at = Date.now() - 61 * 60 * 1000;
+    assert.equal(await leading(), "claude-code/opus");
+  }, { plan: [{ model: "claude-code/opus" }, { model: "claude-code/sonnet" }] });
 });
 
 test("a window that isn't a sane number of days is refused rather than guessed at", async () => {

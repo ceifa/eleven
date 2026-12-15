@@ -303,7 +303,7 @@ async function viewModels() {
     modelsDatalist(),
     h("div", { class: "max-w-3xl flex flex-col gap-4" },
       h("p", { class: "text-sm opacity-60", style: "max-width: 40rem" },
-        "Every turn starts on the first model. When it fails, the turn retries down the wire — same conversation, next model. Workspaces, groups and topics can carry their own sequence instead of this one."),
+        "Every conversation starts on the first model. When it fails, the turn retries down the wire — same conversation, next model — and the conversation stays on the model that answered until it goes an hour without a turn. Workspaces, groups and topics can carry their own sequence instead of this one."),
       models.length === 0 ? h("div", { class: "alert" }, "No models yet — add one below to bring eleven to life.") : null,
       sequenceEditor(models, ops),
       autoFailoverToggle(config),

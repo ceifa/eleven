@@ -46,6 +46,7 @@ import { boundRuntimeResults, keepRuntimeInputsInContext, withToolResults } from
 import { handOff, handoffCompaction, type Handoff } from "./handoff.ts";
 import { createProseBlocks, followProse } from "./prose.ts";
 import { workspaceResources } from "./skills.ts";
+import { activeFallback, noteTurn, stickyPlan, type FallbackRecord } from "./sticky.ts";
 import { TurnFailure, turnFailure, type SessionTarget, type TurnEvents, type TurnRequest, type TurnResult } from "./turn.ts";
 
 const log = logger("runner");
@@ -62,10 +63,6 @@ const MAX_WARM_SESSIONS = 32;
 // A warm session keeps its images' data this long after a turn: back-to-back
 // turns send them again, an idle conversation needn't hold them.
 const IMAGES_IDLE_MS = 5 * 60 * 1000;
-// A conversation that moved to a fallback stays there while it is active. Past
-// the longest prompt cache a provider keeps (Claude's hour), staying saves
-// nothing, so the next turn may go back to the lead.
-const FALLBACK_IDLE_MS = 60 * 60 * 1000;
 
 
 /**
@@ -155,6 +152,9 @@ export interface RunnerHooks {
   /** Fired when a turn gives up, once the failure is in the transcript, with
    * the file it was written to. */
   onTurnFailed?: (threadId: string, sessionFile: string | undefined, message: string) => void;
+  /** Where the thread's turns landed so far, kept with the thread so a restart resumes on the same model. */
+  fallbackOf?: (threadId: string) => FallbackRecord | undefined;
+  onFallbackChange?: (threadId: string, record: FallbackRecord | undefined) => void;
 }
 
 /**
@@ -170,8 +170,6 @@ export class Runner {
   /** Claude registrations a held thread's dropped session left behind, kept
    * until the last hold is released. */
   private heldRegistrations = new Map<string, string>();
-  /** Per thread: the entry that last answered, the entries that failed before it, and when. */
-  private fallbacks = new Map<string, { answered?: string; failed: Set<string>; at: number }>();
   private hooks: RunnerHooks;
 
   constructor(hooks: RunnerHooks = {}) {
@@ -189,8 +187,14 @@ export class Runner {
     if (running && (await this.steerIntoTurn(threadId, running, request))) return undefined;
     return keyedLane(this.lanes, threadId, async () => {
       let deliveryPending = false;
-      // Read inside the lane, once the previous turn has recorded where it answered.
-      const turn = { ...request, models: this.stayOnFallback(threadId, request.models) };
+      // Read inside the lane, once the previous turn has recorded where it
+      // answered, and only here: a turn that outlasts the idle window still
+      // settles on top of the record it started from.
+      const stored = this.hooks.fallbackOf?.(threadId);
+      const fallback = activeFallback(stored);
+      const models = stickyPlan(request.models, fallback);
+      if (models !== request.models) log.info(`keeping ${threadId} on ${fallback!.answered}: ${fallback!.failed.join(", ")} failed earlier in this conversation`);
+      const turn = { ...request, models };
       try {
         // Everything the turn reaches runs inside its turn context: pi's agent
         // loop, its extension handlers, every tool execution. That is what lets
@@ -203,7 +207,10 @@ export class Runner {
             hold: () => this.hold(threadId),
             models: turn.models,
           },
-          () => this.runTurn(threadId, turn, events),
+          () => this.runTurn(threadId, turn, events, (failed, answered) => {
+            const next = noteTurn(fallback, failed, answered);
+            if (next || stored) this.hooks.onFallbackChange?.(threadId, next);
+          }),
         );
         // Inside the lane but outside runTurn: a delivery failure must not
         // tear down the warm session like a model failure would.
@@ -369,41 +376,14 @@ export class Runner {
     await this.interrupt(threadId);
     await this.lanes.get(threadId)?.catch(() => {}); // let the aborted turn settle
     this.dropSession(threadId);
-    this.fallbacks.delete(threadId);
   }
 
-  /**
-   * Lead the plan with the entry that answered this thread last, when every
-   * entry ahead of it failed here: switching back mid-conversation hands a
-   * long transcript to a model with none of it cached (see handOff). The
-   * entries it skips stay its fallbacks, in order. A lead that never failed
-   * here (a config edit) is tried as usual.
-   */
-  private stayOnFallback(threadId: string, models: ModelEntry[]): ModelEntry[] {
-    const record = this.fallbacks.get(threadId);
-    if (!record?.answered || Date.now() - record.at > FALLBACK_IDLE_MS) return models;
-    const at = models.findIndex((entry) => entryKey(entry) === record.answered);
-    if (at <= 0 || !models.slice(0, at).every((entry) => record.failed.has(entryKey(entry)))) return models;
-    log.info(`keeping ${threadId} on ${record.answered}: ${models.slice(0, at).map(entryKey).join(", ")} failed earlier in this conversation`);
-    return [models[at]!, ...models.filter((_, index) => index !== at)];
-  }
-
-  private noteTurn(threadId: string, failed: ModelEntry[], answered?: ModelEntry) {
-    const record = this.fallbacks.get(threadId) ?? { failed: new Set<string>(), at: 0 };
-    for (const entry of failed) {
-      record.failed.add(entryKey(entry));
-      if (entryKey(entry) === record.answered) record.answered = undefined;
-    }
-    if (answered) {
-      record.answered = entryKey(answered);
-      record.failed.delete(record.answered);
-    }
-    record.at = Date.now();
-    if (record.failed.size) this.fallbacks.set(threadId, record);
-    else this.fallbacks.delete(threadId);
-  }
-
-  private async runTurn(threadId: string, request: TurnRequest, events: TurnEvents): Promise<TurnResult> {
+  private async runTurn(
+    threadId: string,
+    request: TurnRequest,
+    events: TurnEvents,
+    settled: (failed: ModelEntry[], answered?: ModelEntry) => void,
+  ): Promise<TurnResult> {
     // A message prepared while this thread's *first* turn was still running was
     // resolved before that turn created the session file — adopt the warm
     // session's file instead of forking a second fresh session.
@@ -568,7 +548,7 @@ export class Runner {
             if (request.compactWhenIdle?.()) this.scheduleIdleCompaction(threadId, warm, entry.account, request.compactWhenIdle);
           }
           warm.lastUsedAt = Date.now();
-          this.noteTurn(threadId, models.slice(0, index).map((candidate) => candidate.entry), entry);
+          settled(models.slice(0, index).map((candidate) => candidate.entry), entry);
           return { sessionFile: sessionManager.getSessionFile()!, text: collected.join("\n\n"), model: modelRef(model), status: "completed" };
         }
         if (model.provider === CLAUDE_CODE_PROVIDER) await abandonClaudeSession(session.sessionId);
@@ -581,7 +561,7 @@ export class Runner {
         this.dropSession(threadId);
         return { sessionFile: sessionManager.getSessionFile()!, text: collected.join("\n\n"), model: activeModel.current, status: "stopped" };
       }
-      this.noteTurn(threadId, models.slice(0, stoppedAt + 1).map((candidate) => candidate.entry));
+      settled(models.slice(0, stoppedAt + 1).map((candidate) => candidate.entry));
       throw turnFailure(lastError, models.map(({ entry }) => entry), stoppedAt);
     } catch (error) {
       // pi persists what a provider produced, and a turn that gave up produced
@@ -856,9 +836,6 @@ export class Runner {
   private evictIdleSessions() {
     const cutoff = Date.now() - SESSION_IDLE_MS;
     const imagesCutoff = Date.now() - IMAGES_IDLE_MS;
-    for (const [threadId, record] of this.fallbacks) {
-      if (Date.now() - record.at > FALLBACK_IDLE_MS) this.fallbacks.delete(threadId);
-    }
     for (const [threadId, warm] of this.warm) {
       if (this.active.has(threadId) || this.holds.has(threadId)) continue;
       if (warm.lastUsedAt < cutoff && !warm.idleCompaction) this.dropSession(threadId);

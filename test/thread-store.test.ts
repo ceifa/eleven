@@ -80,3 +80,15 @@ test("a persistent current conversation survives idle expiry and retention, but 
     cleanup();
   }
 });
+
+test("a new generation of a conversation does not inherit where the last one's turns landed", () => {
+  const { store: threads, cleanup } = store();
+  try {
+    const key = "discord:home:1:40";
+    const original = threads.rotate(key, "agent");
+    threads.update(original.id, { fallback: { answered: "claude-code/sonnet", failed: ["claude-code/opus"], at: Date.now() } });
+    assert.equal(threads.rotate(key, "agent", threads.get(original.id)).fallback, undefined);
+  } finally {
+    cleanup();
+  }
+});

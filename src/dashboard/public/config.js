@@ -32,10 +32,13 @@ function queueSave(build, { structural = false } = {}) {
     })
     .catch(async (error) => {
       toast(error.message, true);
-      // The daemon refuses a save when the file was edited on disk and reloads
-      // it; the next save has to start from that, not from this page's copy.
+      // The daemon refuses a save built from a copy older than the file. The
+      // page then shows, and the next save starts from, the file as it is now.
       invalidate("/config");
-      state.config = await cachedGet("/config").catch(() => state.config);
+      const fresh = await cachedGet("/config").catch(() => null);
+      if (!fresh || fresh.revision === state.config.revision) return;
+      state.config = fresh;
+      await render();
     })
     .finally(() => savesInFlight--);
   saveChain = run; // never rejects, so the chain survives a failed save

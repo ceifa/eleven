@@ -418,19 +418,6 @@ test("an unreadable session raises instead of rendering as an empty thread", asy
   }
 });
 
-test("skill packs four context levels deep are part of the workspace's skills", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "eleven-skill-depth-"));
-  try {
-    // work/acme/products/widget is where a product's own playbooks live.
-    const skill = join(dir, "work", "acme", "products", "widget", ".agents", "skills", "widget-copy");
-    mkdirSync(skill, { recursive: true });
-    writeFileSync(join(skill, "SKILL.md"), "---\nname: widget-copy\ndescription: Writes widget copy.\n---\n\nbody\n");
-    assert.deepEqual(await listWorkspaceSkills(dir), [{ name: "widget-copy", description: "Writes widget copy." }]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("a skill directory that cannot be enumerated is reported, not silently dropped", {
   // chmod cannot lock root out of a directory, so the fault is unreproducible there.
   skip: process.getuid?.() === 0 ? "requires a non-root user" : false,

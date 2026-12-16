@@ -39,7 +39,7 @@ const RESOURCE_CACHE_MS = 60_000;
  * instructs it to read the closest one before working in a context.)
  * The walk is sync and sits on the message hot path, so results are cached.
  */
-export function workspaceResources(root: string, depth = 5): WorkspaceResources {
+export function workspaceResources(root: string, depth = 3): WorkspaceResources {
   const cached = resourceCache.get(root);
   if (cached && Date.now() - cached.at < RESOURCE_CACHE_MS) return cached.resources;
   const resources: WorkspaceResources = { skillDirs: [] };

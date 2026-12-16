@@ -18,14 +18,31 @@ const SEARCH_BATCH = 8;
 
 export type ThreadViews = ReturnType<typeof threadViews>;
 
+/** Route params arrive URL-encoded, and a session key carries `:` (and `-`). */
+function decodeRef(ref: string): string {
+  try {
+    return decodeURIComponent(ref);
+  } catch {
+    return ref;
+  }
+}
+
 /** Threads as the API describes them: looking one up, the card a list shows,
  *  the filtered and searched list. Nothing here holds state. */
 export function threadViews({ gateway, identityOf }: DashboardContext) {
   function resolveThreadRef(ref: string) {
     const exact = gateway.threads.get(ref);
     if (exact) return exact;
+    // What a turn knows itself by: its conversation's session key (the runtime
+    // block names it) and the pi session id in its transcript's file name.
+    const bySession = gateway.threads.current(decodeRef(ref));
+    if (bySession) return bySession;
+    const byTranscript = gateway.threads.list().find((thread) => thread.sessionFile?.endsWith(`_${ref}.jsonl`));
+    if (byTranscript) return byTranscript;
     const matches = gateway.threads.list().filter((thread) => thread.id.startsWith(ref));
-    if (matches.length === 0) throw new ApiError(404, `thread ${ref} not found`);
+    if (matches.length === 0) {
+      throw new ApiError(404, `thread ${ref} not found: expected a thread id or its prefix, a session key, or a pi session id`);
+    }
     if (matches.length > 1) throw new ApiError(409, `thread prefix ${ref} is ambiguous`);
     return matches[0];
   }

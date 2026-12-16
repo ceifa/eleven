@@ -5,6 +5,8 @@ export interface RuntimeContext {
   conversation?: string;
   /** Channel capabilities the agent can rely on. */
   capabilities?: string[];
+  /** The conversation's stable key: what `eleven threads read` and `send` accept. */
+  sessionKey?: string;
   workspace: string;
   workspacePath: string;
 }
@@ -42,6 +44,7 @@ export function buildSystemPrompt(runtime: RuntimeContext, prompt: PromptConfig 
     [
       "## Runtime",
       `- Channel: ${runtime.channel}${runtime.conversation ? ` (${runtime.conversation})` : ""}`,
+      ...(runtime.sessionKey ? [`- Session key: ${runtime.sessionKey}`] : []),
       `- Workspace: ${runtime.workspace} at ${runtime.workspacePath} (your working directory)`,
       ...(runtime.capabilities?.length ? [`- Channel capabilities: ${runtime.capabilities.join(", ")}`] : []),
     ].join("\n"),

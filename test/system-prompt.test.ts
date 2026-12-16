@@ -15,7 +15,7 @@ test("the system prompt stays identical across local midnight", async (t) => {
   process.env.TZ = "America/Sao_Paulo";
   t.after(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-02T02:59:00Z") });
-  const runtime = { channel: "discord", workspace: "test", workspacePath: "/tmp/test" };
+  const runtime = { channel: "discord", sessionKey: "discord:home:1:2", workspace: "test", workspacePath: "/tmp/test" };
   const before = buildSystemPrompt(runtime);
   t.mock.timers.setTime(new Date("2026-11-02T03:01:00Z").getTime());
   assert.equal(buildSystemPrompt(runtime), before);
@@ -36,4 +36,10 @@ test("date context respects the timezone, skips repeats, and returns after conte
   process.env.TZ = "UTC";
   assert.match(dateContextMessage([message])!.content, /Monday, November 2, 2026 \(UTC\)/);
   assert.ok(dateContextMessage([]), "a summary without the date marker must get a fresh update");
+});
+
+test("the runtime block names the conversation's session key", async () => {
+  const { buildSystemPrompt } = await import("../src/agent/system-prompt.ts");
+  const prompt = buildSystemPrompt({ channel: "discord", sessionKey: "discord:home:1:2", workspace: "test", workspacePath: "/tmp/test" });
+  assert.match(prompt, /^- Session key: discord:home:1:2$/m);
 });

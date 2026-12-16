@@ -84,12 +84,16 @@ export async function runClientCommand(command: string | undefined, inputArgs: s
 
   if (command !== "threads") return false;
   const args = [...inputArgs];
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(THREADS_USAGE);
+    return true;
+  }
   const action = args[0];
   if (action === "read") {
     args.shift();
     const json = takeFlag(args, "--json");
     const tail = takeOption(args, "--tail");
-    const ref = args.shift();
+    const ref = takeRef(args);
     rejectArgs(args);
     if (!ref) throw new Error("threads read requires a thread id");
     const params = new URLSearchParams();
@@ -170,7 +174,7 @@ export async function runClientCommand(command: string | undefined, inputArgs: s
 
   if (action === "send") {
     args.shift();
-    const ref = args.shift();
+    const ref = takeRef(args);
     let json = false;
     while (args[0]?.startsWith("--")) {
       const option = args.shift();
@@ -200,7 +204,7 @@ export async function runClientCommand(command: string | undefined, inputArgs: s
   const channel = takeOption(args, "--channel");
   const since = takeOption(args, "--since");
   const limit = takeOption(args, "--limit");
-  const ref = args.shift();
+  const ref = takeRef(args);
   rejectArgs(args);
 
   if (ref) {
@@ -339,6 +343,24 @@ function takeOption(args: string[], name: string): string | undefined {
   args.splice(index, 2);
   return value;
 }
+
+/** A thread ref never starts with a dash: a mistyped option must not be looked up as one. */
+function takeRef(args: string[]): string | undefined {
+  const ref = args.shift();
+  if (ref?.startsWith("-")) throw new Error(`unknown option ${ref}; see eleven threads --help`);
+  return ref;
+}
+
+const THREADS_USAGE = `usage:
+  eleven threads [--all] [--running] [--workspace <name>] [--channel <name>] [--since <time>] [--limit <n>] [--json]
+  eleven threads <ref> [--json]
+  eleven threads read <ref> [--tail <n>] [--json]
+  eleven threads search <query> [--workspace <name>] [--channel <name>] [--limit <n>] [--json]
+  eleven threads send <ref> [message]   (message from stdin when omitted)
+  eleven threads invoke --workspace <name> [--timeout <s>] [--detach] [--json] [message]
+
+<ref> is a thread id or its unique prefix, a conversation's session key
+(the Runtime block names it), or the pi session id in a transcript's file name.`;
 
 function rejectArgs(args: string[]) {
   if (args.length) throw new Error(`unexpected argument${args.length > 1 ? "s" : ""}: ${args.join(" ")}`);

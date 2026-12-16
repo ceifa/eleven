@@ -72,7 +72,7 @@ async function withDashboard(
   options: { autoFailover?: boolean; handle?: (incoming: Spy["handled"][number], attempt: number) => Promise<unknown> } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "eleven-dashboard-http-"));
-  const sessionFile = join(dir, "session.jsonl");
+  const sessionFile = join(dir, "2026-11-02T12-00-00-000Z_0a1b2c3d-1111-4222-8333-444455556666.jsonl");
   writeFileSync(sessionFile, "");
   // A workspace with something to discover in it: the skills view reads the
   // directory, so an empty temp dir would let a broken one look correct.
@@ -141,7 +141,7 @@ async function withDashboard(
       get: (id: string) =>
         id === thread.id ? thread : id === topicThread.id ? topicThread : id === spy.fresh.id ? spy.fresh : undefined,
       isCurrent: (id: string) => id !== thread.id || !spy.rotated.length,
-      current: () => thread,
+      current: (sessionKey: string) => (sessionKey === thread.sessionKey ? thread : undefined),
     },
     isThreadRunning: () => false,
     requests: { list: async () => [] },
@@ -625,7 +625,16 @@ test("thread references read only the active branch and support unique prefixes"
     for (const tail of ["0", "-1", "101", "1.5", "NaN"]) {
       assert.equal((await get(`${base}/api/threads/11111111/read?tail=${tail}`)).status, 400);
     }
-    assert.equal((await get(`${base}/api/threads/does-not-exist/read`)).status, 404);
+    const missing = await get(`${base}/api/threads/does-not-exist/read`);
+    assert.equal(missing.status, 404);
+    assert.match(JSON.parse(missing.body.toString()).error, /expected a thread id or its prefix, a session key, or a pi session id/);
+    // What a turn knows itself by: its conversation's session key, and the pi
+    // session id that names its transcript file.
+    for (const ref of [thread.sessionKey, "0a1b2c3d-1111-4222-8333-444455556666"]) {
+      const read = await get(`${base}/api/threads/${encodeURIComponent(ref)}/read`);
+      assert.equal(read.status, 200, ref);
+      assert.equal(JSON.parse(read.body.toString()).thread.id, thread.id);
+    }
     const empty = await get(`${base}/api/threads/aaaaaaaa/read`);
     assert.deepEqual(JSON.parse(empty.body.toString()).messages, []);
     spy.topic.id = "11111111-bbbb-cccc-dddd-eeeeeeeeeeee";

@@ -216,7 +216,7 @@ export class Gateway extends EventEmitter<GatewayEvents> {
           sessionFile: thread.sessionFile,
           sessionDir,
           workspacePath: workspace.config.path,
-          runtime: { ...incoming.runtime, workspace: thread.workspace, workspacePath: workspace.config.path },
+          runtime: { ...incoming.runtime, sessionKey: incoming.sessionKey, workspace: thread.workspace, workspacePath: workspace.config.path },
           models: incoming.models ?? this.config.turnModels(thread.model, [...(incoming.modelScopes ?? []), workspace.config]),
           tools: workspace.config.tools,
           excludeNativeTools: workspace.config.excludeNativeTools,

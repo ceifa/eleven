@@ -139,3 +139,19 @@ for (const args of [["read"], ["read", "id", "--tail", "0"], ["read", "id", "--t
     assert.equal(daemon.urls.length, 0);
   });
 }
+
+for (const args of [["--help"], ["-h"], ["read", "--help"], ["send", "-h"]]) {
+  test(`threads ${args.join(" ")} prints usage instead of looking up a thread`, async (t) => {
+    const daemon = referenceDaemon(t, {});
+    assert.equal(await runClientCommand("threads", args), true);
+    assert.equal(daemon.urls.length, 0);
+    assert.match(daemon.output.join("\n"), /usage:[\s\S]*eleven threads read <ref>[\s\S]*session key/);
+  });
+}
+
+test("an unknown option where a thread ref belongs is refused, not looked up", async (t) => {
+  const daemon = referenceDaemon(t, {});
+  await assert.rejects(runClientCommand("threads", ["read", "--tial", "3"]), /unknown option --tial; see eleven threads --help/);
+  await assert.rejects(runClientCommand("threads", ["--verbose"]), /unknown option --verbose/);
+  assert.equal(daemon.urls.length, 0);
+});

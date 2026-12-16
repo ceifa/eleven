@@ -83,12 +83,12 @@ export function claudeChildEnv(): Record<string, string | undefined> {
     // The hook stays as the backstop for a runtime that ignores the flag.
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     CLAUDE_AGENT_SDK_CLIENT_APP: "eleven",
-    // Pi's bash tool has no default timeout and caps at setTimeout's own ceiling;
-    // the Agent SDK caps a requested timeout at 10 minutes, so the same command
-    // that runs fine under every other model gets killed under Claude. Match pi's
-    // ceiling, for the same reason pi picked it: past 2^31-1 ms a Node timer
-    // overflows and fires immediately. This lifts the ceiling only — the default
-    // stays short, so a hung command still needs an explicit timeout to hang long.
+    // Pi's bash caps a requested timeout at setTimeout's own ceiling; the Agent
+    // SDK caps it at 10 minutes, so a command given a long timeout that runs fine
+    // under every other model gets killed under Claude. Match pi's ceiling, for
+    // the same reason pi picked it: past 2^31-1 ms a Node timer overflows and
+    // fires immediately. This lifts the ceiling only. Each side keeps its own
+    // default for a call that names no timeout (pi's is in bash-timeout.ts).
     BASH_MAX_TIMEOUT_MS: "2147483647",
     // Resuming a session whose turn never finished, Claude Code injects its own
     // "Continue from where you left off." — written for a terminal, where the

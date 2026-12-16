@@ -46,6 +46,7 @@ import { boundRuntimeResults, keepRuntimeInputsInContext, withToolResults } from
 import { handOff, handoffCompaction, type Handoff } from "./handoff.ts";
 import { createProseBlocks, followProse } from "./prose.ts";
 import { workspaceResources } from "./skills.ts";
+import { activeFallback, noteTurn, stickyPlan, type FallbackRecord } from "./sticky.ts";
 import { TurnFailure, turnFailure, type SessionTarget, type TurnEvents, type TurnRequest, type TurnResult } from "./turn.ts";
 
 const log = logger("runner");
@@ -151,6 +152,9 @@ export interface RunnerHooks {
   /** Fired when a turn gives up, once the failure is in the transcript, with
    * the file it was written to. */
   onTurnFailed?: (threadId: string, sessionFile: string | undefined, message: string) => void;
+  /** Where the thread's turns landed so far, kept with the thread so a restart resumes on the same model. */
+  fallbackOf?: (threadId: string) => FallbackRecord | undefined;
+  onFallbackChange?: (threadId: string, record: FallbackRecord | undefined) => void;
 }
 
 /**
@@ -183,6 +187,14 @@ export class Runner {
     if (running && (await this.steerIntoTurn(threadId, running, request))) return undefined;
     return keyedLane(this.lanes, threadId, async () => {
       let deliveryPending = false;
+      // Read inside the lane, once the previous turn has recorded where it
+      // answered, and only here: a turn that outlasts the idle window still
+      // settles on top of the record it started from.
+      const stored = this.hooks.fallbackOf?.(threadId);
+      const fallback = activeFallback(stored);
+      const models = stickyPlan(request.models, fallback);
+      if (models !== request.models) log.info(`keeping ${threadId} on ${fallback!.answered}: ${fallback!.failed.join(", ")} failed earlier in this conversation`);
+      const turn = { ...request, models };
       try {
         // Everything the turn reaches runs inside its turn context: pi's agent
         // loop, its extension handlers, every tool execution. That is what lets
@@ -193,9 +205,12 @@ export class Runner {
             panels: (update) => events.onPanels?.(update), wake: request.wake,
             sessionSignal: request.sessionSignal, createBackground: request.createBackground,
             hold: () => this.hold(threadId),
-            models: request.models,
+            models: turn.models,
           },
-          () => this.runTurn(threadId, request, events),
+          () => this.runTurn(threadId, turn, events, (failed, answered) => {
+            const next = noteTurn(fallback, failed, answered);
+            if (next || stored) this.hooks.onFallbackChange?.(threadId, next);
+          }),
         );
         // Inside the lane but outside runTurn: a delivery failure must not
         // tear down the warm session like a model failure would.
@@ -363,7 +378,12 @@ export class Runner {
     this.dropSession(threadId);
   }
 
-  private async runTurn(threadId: string, request: TurnRequest, events: TurnEvents): Promise<TurnResult> {
+  private async runTurn(
+    threadId: string,
+    request: TurnRequest,
+    events: TurnEvents,
+    settled: (failed: ModelEntry[], answered?: ModelEntry) => void,
+  ): Promise<TurnResult> {
     // A message prepared while this thread's *first* turn was still running was
     // resolved before that turn created the session file — adopt the warm
     // session's file instead of forking a second fresh session.
@@ -528,6 +548,7 @@ export class Runner {
             if (request.compactWhenIdle?.()) this.scheduleIdleCompaction(threadId, warm, entry.account, request.compactWhenIdle);
           }
           warm.lastUsedAt = Date.now();
+          settled(models.slice(0, index).map((candidate) => candidate.entry), entry);
           return { sessionFile: sessionManager.getSessionFile()!, text: collected.join("\n\n"), model: modelRef(model), status: "completed" };
         }
         if (model.provider === CLAUDE_CODE_PROVIDER) await abandonClaudeSession(session.sessionId);
@@ -540,6 +561,7 @@ export class Runner {
         this.dropSession(threadId);
         return { sessionFile: sessionManager.getSessionFile()!, text: collected.join("\n\n"), model: activeModel.current, status: "stopped" };
       }
+      settled(models.slice(0, stoppedAt + 1).map((candidate) => candidate.entry));
       throw turnFailure(lastError, models.map(({ entry }) => entry), stoppedAt);
     } catch (error) {
       // pi persists what a provider produced, and a turn that gave up produced

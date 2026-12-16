@@ -121,6 +121,8 @@ export class Gateway extends EventEmitter<GatewayEvents> {
     onTurnFailed: (threadId, sessionFile) => {
       if (sessionFile) this.threads.update(threadId, { sessionFile, lastActivityAt: Date.now() });
     },
+    fallbackOf: (threadId) => this.threads.get(threadId)?.fallback,
+    onFallbackChange: (threadId, fallback) => this.threads.update(threadId, { fallback }),
   });
 
   /** Runs a turn nobody typed in a chat conversation. The daemon sets it:

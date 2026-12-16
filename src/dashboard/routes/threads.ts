@@ -5,6 +5,7 @@ import { threadSnapshot, THREAD_SNAPSHOT_TAIL, THREAD_SNAPSHOT_MAX_TAIL } from "
 import { readSessionUsage } from "../../threads/usage.ts";
 import { displayTitle } from "../../threads/title.ts";
 import { findModel } from "../../agent/pi.ts";
+import { stickyPlan } from "../../agent/sticky.ts";
 import type { DashboardContext } from "../context.ts";
 import type { Route } from "../router.ts";
 import { threadUsage, threadViews } from "../thread-view.ts";
@@ -50,7 +51,7 @@ export function threadRoutes(context: DashboardContext): Route[] {
         const messages = timeline.flatMap((item) => (item.kind === "message" ? [item] : []));
         const workspace = config.resolved.workspaces[thread.workspace];
         const effectiveModel = workspace
-          ? config.turnModels(thread.model, [...conversationModelScopes(thread.sessionKey, channelConfigs()), workspace])
+          ? stickyPlan(config.turnModels(thread.model, [...conversationModelScopes(thread.sessionKey, channelConfigs()), workspace]), thread.fallback)
               .map((candidate) => candidate.model)
               .find((ref) => findModel(ref))
           : undefined;

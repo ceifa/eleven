@@ -158,7 +158,9 @@ export class Channels {
 
   /** Approve a pairing request: allowlist the user (dm) or register the group. */
   async approvePairing(id: string): Promise<PairingRequest> {
-    const request = this.pairing.take(id);
+    // Taken only once the save lands: a refused one (the file was edited
+    // meanwhile) leaves the request to approve again.
+    const request = this.pairing.list().find((r) => r.id === id);
     if (!request) throw new Error(`unknown pairing request ${id}`);
 
     const raw = structuredClone(this.config.raw);
@@ -171,6 +173,7 @@ export class Channels {
       channel.groups = { ...channel.groups, [request.chatId]: { requireMention: false, title: request.chatTitle } };
     }
     this.config.save(raw);
+    this.pairing.take(id);
 
     await this.list.find((c) => c.type === channel.type)?.welcome(request).catch(() => {});
     return request;

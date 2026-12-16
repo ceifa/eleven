@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { BUILTIN_TOOLS, CHANNEL_TYPES, DEFAULT_REASONING, isUnresolved, REASONING_LEVELS, validate, type ElevenConfig } from "../../config.ts";
+import { BUILTIN_TOOLS, CHANNEL_TYPES, ConfigConflict, DEFAULT_REASONING, isUnresolved, REASONING_LEVELS, validate, type ElevenConfig } from "../../config.ts";
 import { BUILTIN_SYSTEM_PROMPT } from "../../agent/system-prompt.ts";
 import { listWorkspaceSkills } from "../../agent/skills.ts";
 import type { DashboardContext } from "../context.ts";
@@ -49,6 +49,10 @@ export function configRoutes({ config, gateway, channels }: DashboardContext): R
     const skills = existsSync(workspace.path) ? await listWorkspaceSkills(workspace.path) : [];
     return { ...result, skills: skills.map(({ name, description }) => ({ name, description })) };
   }
+
+  // The revision rides along so the copy can be sent back with the one it was
+  // read at, and refused if the file moved on in between (see ConfigStore.save).
+  const configView = () => ({ ...redactTokens(config.raw), revision: config.revision });
 
   return [
     {
@@ -114,14 +118,14 @@ export function configRoutes({ config, gateway, channels }: DashboardContext): R
       method: "GET",
       pattern: "/config",
       handler({ send }) {
-        return send(200, redactTokens(config.raw));
+        return send(200, configView());
       },
     },
     {
       method: "PUT",
       pattern: "/config",
       async handler({ req, send }) {
-        const next = (await body(req)) as ElevenConfig;
+        const { revision, ...next } = (await body(req)) as ElevenConfig & { revision?: unknown };
         try {
           restoreTokens(next, config.raw);
           validate(next);
@@ -131,8 +135,13 @@ export function configRoutes({ config, gateway, channels }: DashboardContext): R
           if (error instanceof TypeError) throw new ApiError(400, `malformed config: ${error.message}`);
           throw error;
         }
-        config.save(next);
-        return send(200, redactTokens(config.raw));
+        try {
+          config.save(next, typeof revision === "string" ? revision : undefined);
+        } catch (error) {
+          if (error instanceof ConfigConflict) throw new ApiError(409, error.message);
+          throw error;
+        }
+        return send(200, configView());
       },
     },
   ];

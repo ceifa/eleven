@@ -1,7 +1,7 @@
 /* Saving the config: one serialized chain every settings page writes through. */
 
 import { state } from "./state.js";
-import { api, invalidate, seedCache } from "./api.js";
+import { api, cachedGet, invalidate, seedCache } from "./api.js";
 import { toast } from "./ui.js";
 import { render } from "./router.js";
 
@@ -30,7 +30,16 @@ function queueSave(build, { structural = false } = {}) {
       toast("Saved — applied live.");
       if (structural) await render();
     })
-    .catch((error) => toast(error.message, true))
+    .catch(async (error) => {
+      toast(error.message, true);
+      // The daemon refuses a save built from a copy older than the file. The
+      // page then shows, and the next save starts from, the file as it is now.
+      invalidate("/config");
+      const fresh = await cachedGet("/config").catch(() => null);
+      if (!fresh || fresh.revision === state.config.revision) return;
+      state.config = fresh;
+      await render();
+    })
     .finally(() => savesInFlight--);
   saveChain = run; // never rejects, so the chain survives a failed save
   return run;

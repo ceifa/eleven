@@ -404,7 +404,7 @@ test("one router: calls about a conversation reach the channel its key names, an
   const requests = [
     { id: "r1", kind: "group" as const, bot: "home", userId: "1180000000000000001", chatId: "1170000000000000001", chatTitle: "Sesh", origin: "1170000000000000002", createdAt: 0 },
   ];
-  const pairing = { take: (id: string) => requests.find((r) => r.id === id) };
+  const pairing = { list: () => requests, take: (id: string) => requests.find((r) => r.id === id) };
   const channels = new Channels(config as never, pairing as never, [fake("telegram"), fake("discord")]);
 
   assert.equal(channels.discardPending("discord:home:dm:5"), true);

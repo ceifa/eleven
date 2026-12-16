@@ -90,6 +90,7 @@ export async function startDaemon() {
   writeJsonFile(PID_FILE, { pid: process.pid, starttime: processStartTime(process.pid) });
 
   const config = new ConfigStore();
+  config.watch();
   trustWorkspaces(workspacePaths(config));
   config.on("change", () => trustWorkspaces(workspacePaths(config)));
 

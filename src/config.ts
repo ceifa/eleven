@@ -1,7 +1,12 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, watch } from "node:fs";
 import { EventEmitter } from "node:events";
+import { basename, dirname } from "node:path";
+import { logger } from "./log.ts";
 import { CONFIG_FILE, expandHome } from "./paths.ts";
 import { writeJsonFile } from "./util.ts";
+
+const log = logger("config");
 
 /** Provider-neutral workspace capabilities. Pi consumes the four core tools;
  * Claude Code additionally understands web.
@@ -237,15 +242,29 @@ function resolve(raw: ElevenConfig): ElevenConfig {
   return resolved;
 }
 
+/** A save refused because the file changed since the config it was built from. */
+export class ConfigConflict extends Error {}
+
+const revisionOf = (text: string | undefined) => createHash("sha1").update(text ?? "").digest("base64url");
+
 export class ConfigStore extends EventEmitter {
   /** Config as written on disk ($VAR references intact) — what the dashboard edits. */
   raw: ElevenConfig;
   /** Config with environment references resolved — what the daemon consumes. */
   resolved: ElevenConfig;
 
+  /** The file as this store last read or wrote it: any other text on disk is
+   *  an edit made outside the daemon. */
+  private text: string | undefined;
+  /** Names the file's current text, so a copy handed out (the dashboard's) can
+   *  prove on its way back that nothing changed since it was read. */
+  revision: string;
+
   constructor() {
     super();
-    this.raw = load();
+    this.text = readConfigText();
+    this.revision = revisionOf(this.text);
+    this.raw = parse(this.text);
     this.resolved = resolve(this.raw);
   }
 
@@ -253,12 +272,67 @@ export class ConfigStore extends EventEmitter {
   // invalidation is structural. Channels get looked up per message.
   private channelLists = new WeakMap<ElevenConfig, { workspace: string; channel: ChannelConfig }[]>();
 
-  save(next: ElevenConfig) {
+  /** Write `next`, built from the config in memory or, with `base`, from the
+   *  copy at that revision. Refused if the file changed since. */
+  save(next: ElevenConfig, base?: string) {
     validate(next);
+    // Writing a config built from an older file would undo whatever changed in it.
+    if (this.reload()) {
+      this.emit("change", this.resolved);
+      throw new ConfigConflict(`${CONFIG_FILE} was edited on disk and has been reloaded; make the change again`);
+    }
+    if (base !== undefined && base !== this.revision) throw new ConfigConflict(`${CONFIG_FILE} changed since this copy was read; make the change again`);
     this.raw = next;
     this.resolved = resolve(next);
-    writeJsonFile(CONFIG_FILE, next);
+    this.text = writeJsonFile(CONFIG_FILE, next);
+    this.revision = revisionOf(this.text);
     this.emit("change", this.resolved);
+  }
+
+  /** Adopt the file if it changed outside this store. A deleted file is not an
+   *  edit: the next save writes it back. */
+  private reload(): boolean {
+    const text = readConfigText();
+    if (text === undefined || text === this.text) return false;
+    this.raw = parse(text);
+    this.resolved = resolve(this.raw);
+    this.text = text;
+    this.revision = revisionOf(text);
+    log.info(`${CONFIG_FILE} was edited on disk, reloaded`);
+    return true;
+  }
+
+  /** Pick up edits made to the file while the daemon runs. Only the daemon
+   *  calls this: a store that just reads the config once has nothing to apply
+   *  them to. */
+  watch() {
+    let timer: NodeJS.Timeout | undefined;
+    const settle = () => {
+      let changed: boolean;
+      try {
+        changed = this.reload();
+      } catch (error) {
+        log.warn(`keeping the previous config: ${error instanceof Error ? error.message : error}`);
+        return;
+      }
+      if (!changed) return;
+      try {
+        this.emit("change", this.resolved);
+      } catch (error) {
+        log.error(`applying the edited ${CONFIG_FILE} failed: ${error instanceof Error ? error.stack ?? error.message : error}`);
+      }
+    };
+    // The directory rather than the file: an editor that saves by renaming
+    // replaces the inode a watch on the file would hold. It may not exist yet
+    // on a fresh install, before the first save creates it.
+    mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+    watch(dirname(CONFIG_FILE), (_, file) => {
+      if (file !== basename(CONFIG_FILE)) return;
+      clearTimeout(timer);
+      timer = setTimeout(settle, 100).unref();
+    })
+      .on("error", (error) => log.warn(`stopped watching ${CONFIG_FILE}: ${error.message}`))
+      .unref();
   }
 
   /** All channels across workspaces, each with the workspace it routes to. */
@@ -329,12 +403,21 @@ export class ConfigStore extends EventEmitter {
   }
 }
 
-function load(): ElevenConfig {
+function readConfigText(): string | undefined {
+  try {
+    return readFileSync(CONFIG_FILE, "utf8");
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`Could not read ${CONFIG_FILE}: ${error}`);
+  }
+}
+
+function parse(text: string | undefined): ElevenConfig {
+  if (text === undefined) return structuredClone(DEFAULT_CONFIG);
   let parsed: ElevenConfig;
   try {
-    parsed = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+    parsed = JSON.parse(text);
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(DEFAULT_CONFIG);
     throw new Error(`Could not parse ${CONFIG_FILE}: ${error}`);
   }
   // Spread merges only the top level, so a partial "dashboard" object in a

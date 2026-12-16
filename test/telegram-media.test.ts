@@ -77,3 +77,16 @@ test("a file that is gone is not retried", async () => {
   assert.equal(calls.length, 1);
   assert.match(result.notes[0], /\[voice message could not be processed: .*404/);
 });
+
+test("a photo goes to the model typed by its bytes, and bytes that are no image stay a file note", async () => {
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const photo = { photo: [{ file_id: "photo-1", file_unique_id: "p", width: 1, height: 1, file_size: 12 }] };
+
+  const jpeg = await withFetch(scriptedFetch([new Response(new Uint8Array(JPEG))]).fetcher, () => collectInboundMedia(context(photo), "token"));
+  assert.deepEqual(jpeg.images, [{ type: "image", data: JPEG.toString("base64"), mimeType: "image/jpeg" }]);
+  assert.match(jpeg.notes[0], /photo\.jpg \(image\/jpeg\)\]$/);
+
+  const garbage = await withFetch(scriptedFetch([new Response("<html>not a photo")]).fetcher, () => collectInboundMedia(context(photo), "token"));
+  assert.deepEqual(garbage.images, []);
+  assert.equal(garbage.notes.length, 1);
+});

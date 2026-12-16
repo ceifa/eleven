@@ -1,5 +1,5 @@
 import type { Context } from "grammy";
-import { type InboundMedia, mediaNote, sanitizeNoteValue, saveInboundMedia, transcribeMedia } from "../../media-store.ts";
+import { imageMime, type InboundMedia, mediaNote, sanitizeNoteValue, saveInboundMedia, transcribeMedia } from "../../media-store.ts";
 import { logger } from "../../log.ts";
 import { withRetry } from "./retry.ts";
 
@@ -33,8 +33,9 @@ export async function collectInboundMedia(ctx: Context, token: string, transcrib
         result.notes.push("[photo attached but too large to download]");
       } else {
         const buffer = await download(ctx, token, largest.file_id);
-        result.images.push({ type: "image", data: buffer.toString("base64"), mimeType: "image/jpeg" });
-        result.notes.push(mediaNote(await saveInboundMedia(buffer, "photo.jpg"), "image/jpeg"));
+        const image = imageMime(buffer);
+        if (image) result.images.push({ type: "image", data: buffer.toString("base64"), mimeType: image });
+        result.notes.push(mediaNote(await saveInboundMedia(buffer, "photo.jpg"), image ?? "image/jpeg"));
       }
     }
 

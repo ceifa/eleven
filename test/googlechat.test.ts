@@ -120,6 +120,8 @@ const DM = { name: "spaces/DMSPACE", type: "DM", spaceType: "DIRECT_MESSAGE", si
 // Two people's DM the app was added to: Chat types it like the app's own DM.
 const SHARED_DM = { name: "spaces/SHARED", type: "DM", spaceType: "DIRECT_MESSAGE" };
 const ROOM = { name: "spaces/ROOM", type: "ROOM", spaceType: "SPACE", displayName: "Produto" };
+/** Just the signature: what the channel reads to tell a PNG apart. */
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
 type History = { thread?: string; before: string; pageSize: number };
 type Incoming = { sessionKey: string; text: string; images: unknown[]; runtime?: { conversation?: string }; events?: { onToolCall?: (name: string, args: unknown) => void; onProse?: (text: string) => void; onDelta?: (text: string) => void; onAssistantText?: () => void }; deliver: (result: unknown, thread: string) => Promise<void> };
@@ -167,7 +169,7 @@ function harness(channel: Partial<ChannelConfig> = {}, history: (space: string, 
       updateMessage: async (name, text) => void edits.push({ name, text }),
       deleteMessage: async (name) => void deleted.push(name),
       findDirectMessage: async (user) => (lookups.push(user), "spaces/FOUND"),
-      download: async (resource) => (downloads.push(resource), Buffer.from(resource === "img" ? "png-bytes" : "%PDF-1.7")),
+      download: async (resource) => (downloads.push(resource), resource === "img" ? PNG_BYTES : Buffer.from("%PDF-1.7")),
       listMessages: history as never,
     },
     verify: async (authorization) => { if (authorization !== "Bearer good") throw new Error("not Chat"); },
@@ -318,7 +320,8 @@ test("attachments are downloaded as the app; images also go to the model, Drive 
   await bot.handleEvent(message(GABRIEL, DM, {
     text: "look",
     attachment: [
-      { contentName: "shot.png", contentType: "image/png", attachmentDataRef: { resourceName: "img" } },
+      // Declared as WebP but a PNG: the model gets the type its bytes say.
+      { contentName: "shot.png", contentType: "image/webp", attachmentDataRef: { resourceName: "img" } },
       { contentName: "report.pdf", contentType: "application/pdf", attachmentDataRef: { resourceName: "pdf" } },
       { contentName: "Plan", contentType: "application/vnd.google-apps.document", driveDataRef: { driveFileId: "x" } },
     ],
@@ -326,7 +329,7 @@ test("attachments are downloaded as the app; images also go to the model, Drive 
   await until(() => turns.length > 0);
   assert.deepEqual(downloads, ["img", "pdf"]);
   const [turn] = turns;
-  assert.deepEqual(turn!.images, [{ type: "image", data: Buffer.from("png-bytes").toString("base64"), mimeType: "image/png" }]);
+  assert.deepEqual(turn!.images, [{ type: "image", data: PNG_BYTES.toString("base64"), mimeType: "image/png" }]);
   const paths = [...turn!.text.matchAll(/\[media attached: (\S+) \(([^)]+)\)\]/g)].map((m) => [m[1]!, m[2]]);
   assert.deepEqual(paths.map(([, mime]) => mime), ["image/png", "application/pdf"]);
   assert.equal(readFileSync(paths[1]![0]!, "utf8"), "%PDF-1.7");
